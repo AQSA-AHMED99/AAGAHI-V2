@@ -192,26 +192,32 @@ export function GovernmentServicesView({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Service List */}
         <aside className="lg:col-span-4 rounded-xl border border-[#E1E7E4] bg-white divide-y divide-[#EDF1EF] max-h-[680px] overflow-y-auto aagahi-scroll">
-          {filtered.map((srv) => (
-            <button
-              key={srv.id}
-              type="button"
-              onClick={() => selectService(srv)}
-              className={`w-full text-start p-4 transition-colors ${
-                selected?.id === srv.id ? 'bg-[#EAF5EF]' : 'hover:bg-[#FAFDFB]'
-              }`}
-            >
-              <div className="text-sm font-semibold text-[#17231F]">
-                {language === 'ur' ? srv.titleUr : srv.title}
-              </div>
-              <div className="mt-1 text-xs text-[#68766F]">
-                {srv.jurisdiction} · {srv.district}
-              </div>
-              <div className="mt-1 text-[11px] text-[#075B43] tabular-nums">
-                Checklist: {srv.savedChecklist?.length || 0} / {srv.requirements.length} ready
-              </div>
-            </button>
-          ))}
+          {filtered.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[#68766F]">
+              No government services found matching your search.
+            </div>
+          ) : (
+            filtered.map((srv) => (
+              <button
+                key={srv.id}
+                type="button"
+                onClick={() => selectService(srv)}
+                className={`w-full text-start p-4 transition-colors ${
+                  selected?.id === srv.id ? 'bg-[#EAF5EF]' : 'hover:bg-[#FAFDFB]'
+                }`}
+              >
+                <div className="text-sm font-semibold text-[#17231F]">
+                  {language === 'ur' ? srv.titleUr : srv.title}
+                </div>
+                <div className="mt-1 text-xs text-[#68766F]">
+                  {srv.jurisdiction} · {srv.district}
+                </div>
+                <div className="mt-1 text-[11px] text-[#075B43] tabular-nums">
+                  Checklist: {srv.savedChecklist?.length || 0} / {srv.requirements.length} ready
+                </div>
+              </button>
+            ))
+          )}
         </aside>
 
         {/* Service Details + Checklist + Missing Document Detector */}

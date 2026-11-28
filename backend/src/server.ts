@@ -32,6 +32,7 @@ import {
 } from './ai.ts';
 import { searchLegalCorpus, rebuildSourceChunks } from './rag.ts';
 import { isOfficialSearchConfigured } from './search.ts';
+import { GOVERNMENT_SERVICES_SEED } from './corpus.ts';
 
 interface AuthUser {
   id: string;
@@ -1846,57 +1847,166 @@ async function sendBrevoOtpEmail(
   });
 
   // --- GOVERNMENT SERVICES NAVIGATOR ---
-  app.get('/api/services', authMiddleware, (req: AuthRequest, res) => {
-    const rows = db.prepare('SELECT * FROM government_services WHERE active = 1 ORDER BY category ASC').all() as Array<Record<string, unknown>>;
-    const checklists = db
-      .prepare('SELECT service_id, checked_items_json, notes FROM service_checklists WHERE user_id = ?')
-      .all(req.user!.id) as Array<{ service_id: string; checked_items_json: string; notes: string }>;
-    const checklistMap = new Map(checklists.map((c) => [c.service_id, c]));
+  app.get('/api/services', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      let rows = (await dbQuery('SELECT * FROM government_services WHERE active = 1 OR active IS NULL ORDER BY category ASC, title ASC')) as Array<Record<string, unknown>>;
 
-    res.json({
-      services: rows.map((r) => {
-        const saved = checklistMap.get(String(r.id));
-        return {
-          id: r.id,
-          title: r.title,
-          titleUr: r.title_ur,
-          category: r.category,
-          jurisdiction: r.jurisdiction,
-          district: r.district,
-          authority: r.authority,
-          officialUrl: r.official_url,
-          contactInfo: r.contact_info || '',
-          eligibility: r.eligibility,
-          requirements: JSON.parse(String(r.requirements_json)),
-          steps: JSON.parse(String(r.steps_json)),
-          fees: r.fees,
-          timeline: r.timeline,
-          lastCheckedDate: r.last_checked_date,
-          sourceStatus: r.source_status,
-          active: Boolean(r.active),
-          savedChecklist: saved ? JSON.parse(saved.checked_items_json) : [],
-          savedNotes: saved ? saved.notes : '',
-        };
-      }),
-    });
+      if (!rows || rows.length === 0) {
+        console.warn('[Services] government_services is empty, seeding knowledge base...');
+        await seedKnowledgeBase();
+        rows = (await dbQuery('SELECT * FROM government_services WHERE active = 1 OR active IS NULL ORDER BY category ASC, title ASC')) as Array<Record<string, unknown>>;
+      }
+
+      // If still empty (e.g. database without seed access), fall back to GOVERNMENT_SERVICES_SEED directly
+      if (!rows || rows.length === 0) {
+        rows = GOVERNMENT_SERVICES_SEED.map((s) => ({
+          id: s.id,
+          title: s.title,
+          title_ur: s.titleUr,
+          category: s.category,
+          jurisdiction: s.jurisdiction,
+          district: s.district,
+          authority: s.authority,
+          official_url: s.officialUrl,
+          contact_info: s.contactInfo || '',
+          eligibility: s.eligibility,
+          requirements_json: JSON.stringify(s.requirements),
+          steps_json: JSON.stringify(s.steps),
+          fees: s.fees,
+          timeline: s.timeline,
+          last_checked_date: s.lastCheckedDate,
+          source_status: s.sourceStatus,
+          active: 1,
+        }));
+      }
+
+      const checklists = (await dbQuery(
+        'SELECT service_id, checked_items_json, notes FROM service_checklists WHERE user_id = ?',
+        [req.user!.id]
+      )) as Array<{ service_id: string; checked_items_json: string; notes: string }>;
+      const checklistMap = new Map((checklists || []).map((c) => [String(c.service_id), c]));
+
+      res.json({
+        services: rows.map((r) => {
+          const saved = checklistMap.get(String(r.id));
+          let requirements: string[] = [];
+          try {
+            requirements = typeof r.requirements_json === 'string'
+              ? JSON.parse(r.requirements_json || '[]')
+              : (r.requirements_json as string[] || []);
+          } catch {
+            requirements = [];
+          }
+
+          let steps: string[] = [];
+          try {
+            steps = typeof r.steps_json === 'string'
+              ? JSON.parse(r.steps_json || '[]')
+              : (r.steps_json as string[] || []);
+          } catch {
+            steps = [];
+          }
+
+          let savedChecklist: string[] = [];
+          try {
+            savedChecklist = saved
+              ? (typeof saved.checked_items_json === 'string'
+                  ? JSON.parse(saved.checked_items_json || '[]')
+                  : (saved.checked_items_json as string[] || []))
+              : [];
+          } catch {
+            savedChecklist = [];
+          }
+
+          return {
+            id: r.id,
+            title: r.title,
+            titleUr: r.title_ur,
+            category: r.category,
+            jurisdiction: r.jurisdiction,
+            district: r.district,
+            authority: r.authority,
+            officialUrl: r.official_url,
+            contactInfo: r.contact_info || '',
+            eligibility: r.eligibility,
+            requirements,
+            steps,
+            fees: r.fees,
+            timeline: r.timeline,
+            lastCheckedDate: r.last_checked_date,
+            sourceStatus: r.source_status,
+            active: Boolean(r.active),
+            savedChecklist,
+            savedNotes: saved ? saved.notes : '',
+          };
+        }),
+      });
+    } catch (err) {
+      console.error('[Services Error]', err);
+      // Fallback response with seed data so frontend is NEVER blank
+      res.json({
+        services: GOVERNMENT_SERVICES_SEED.map((s) => ({
+          id: s.id,
+          title: s.title,
+          titleUr: s.titleUr,
+          category: s.category,
+          jurisdiction: s.jurisdiction,
+          district: s.district,
+          authority: s.authority,
+          officialUrl: s.officialUrl,
+          contactInfo: s.contactInfo || '',
+          eligibility: s.eligibility,
+          requirements: s.requirements,
+          steps: s.steps,
+          fees: s.fees,
+          timeline: s.timeline,
+          lastCheckedDate: s.lastCheckedDate,
+          sourceStatus: s.sourceStatus,
+          active: true,
+          savedChecklist: [],
+          savedNotes: '',
+        })),
+      });
+    }
   });
 
-  app.put('/api/services/:id/checklist', authMiddleware, (req: AuthRequest, res) => {
-    const { checkedItems, notes } = req.body ?? {};
-    const now = new Date().toISOString();
-    db.prepare(
-      `INSERT INTO service_checklists (id, user_id, service_id, checked_items_json, notes, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(user_id, service_id) DO UPDATE SET checked_items_json = excluded.checked_items_json, notes = excluded.notes, updated_at = excluded.updated_at`
-    ).run(
-      newId('chk'),
-      req.user!.id,
-      req.params.id,
-      JSON.stringify(Array.isArray(checkedItems) ? checkedItems : []),
-      String(notes || ''),
-      now
-    );
-    res.json({ ok: true });
+  app.put('/api/services/:id/checklist', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const { checkedItems, notes } = req.body ?? {};
+      const now = new Date().toISOString();
+      const existing = await dbQueryOne(
+        'SELECT id FROM service_checklists WHERE user_id = ? AND service_id = ?',
+        [req.user!.id, req.params.id]
+      );
+      if (existing) {
+        await dbRun(
+          'UPDATE service_checklists SET checked_items_json = ?, notes = ?, updated_at = ? WHERE user_id = ? AND service_id = ?',
+          [
+            JSON.stringify(Array.isArray(checkedItems) ? checkedItems : []),
+            String(notes || ''),
+            now,
+            req.user!.id,
+            req.params.id,
+          ]
+        );
+      } else {
+        await dbRun(
+          'INSERT INTO service_checklists (id, user_id, service_id, checked_items_json, notes, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+          [
+            newId('chk'),
+            req.user!.id,
+            req.params.id,
+            JSON.stringify(Array.isArray(checkedItems) ? checkedItems : []),
+            String(notes || ''),
+            now,
+          ]
+        );
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[Checklist Update Error]', err);
+      res.status(500).json({ error: 'Unable to update service checklist.' });
+    }
   });
 
   // --- MY CASES ---
@@ -2933,22 +3043,30 @@ async function sendBrevoOtpEmail(
     res.json({ ok: true });
   });
 
-  app.patch('/api/admin/services/:id', authMiddleware, requireRole('admin'), requireRealAdmin, (req: AuthRequest, res) => {
-    const targetId = String(req.params.id);
-    const { sourceStatus, active } = req.body ?? {};
-    const existing = db.prepare('SELECT * FROM government_services WHERE id = ?').get(targetId) as Record<string, unknown> | undefined;
-    if (!existing) {
-      res.status(404).json({ error: 'Government service not found.' });
-      return;
+  app.patch('/api/admin/services/:id', authMiddleware, requireRole('admin'), requireRealAdmin, async (req: AuthRequest, res) => {
+    try {
+      const targetId = String(req.params.id);
+      const { sourceStatus, active } = req.body ?? {};
+      const existing = (await dbQueryOne('SELECT * FROM government_services WHERE id = ?', [targetId])) as Record<string, unknown> | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Government service not found.' });
+        return;
+      }
+      await dbRun(
+        'UPDATE government_services SET source_status = ?, active = ?, last_checked_date = ? WHERE id = ?',
+        [
+          sourceStatus ? String(sourceStatus) : String(existing.source_status),
+          active !== undefined ? (active ? 1 : 0) : Number(existing.active),
+          new Date().toISOString().slice(0, 10),
+          targetId,
+        ]
+      );
+      logAudit(req.user!.id, 'admin', 'government_service_updated', 'government_service', targetId);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[Admin Service Update Error]', err);
+      res.status(500).json({ error: 'Unable to update government service.' });
     }
-    db.prepare('UPDATE government_services SET source_status = ?, active = ?, last_checked_date = ? WHERE id = ?').run(
-      sourceStatus ? String(sourceStatus) : String(existing.source_status),
-      active !== undefined ? (active ? 1 : 0) : Number(existing.active),
-      new Date().toISOString().slice(0, 10),
-      targetId
-    );
-    logAudit(req.user!.id, 'admin', 'government_service_updated', 'government_service', targetId);
-    res.json({ ok: true });
   });
 
   app.patch('/api/admin/reports/:id', authMiddleware, requireRole('admin'), requireRealAdmin, (req: AuthRequest, res) => {
