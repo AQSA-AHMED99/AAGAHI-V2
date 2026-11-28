@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --aagahi-green-deep: #075B43;
+    --aagahi-green-primary: #0B7A55;
+    --aagahi-green-light: #EAF5EF;
+    --aagahi-bg: #F6F8F7;
+    --aagahi-surface: #FFFFFF;
+    --aagahi-text: #17231F;
+    --aagahi-muted: #68766F;
+    --aagahi-gold: #C6A45A;
+    --aagahi-border: #E1E7E4;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    font-family: 'Public Sans', system-ui, -apple-system, sans-serif;
+    color: var(--aagahi-text);
+    background-color: var(--aagahi-bg);
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Plus Jakarta Sans', 'Public Sans', system-ui, sans-serif;
+    text-wrap: balance;
+  }
+
+  .font-mono-tabular {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-urdu {
+    font-family: 'Noto Nastaliq Urdu', 'Noto Naskh Arabic', serif;
+    line-height: 2.15;
+  }
+
+  .font-urdu-ui {
+    font-family: 'Noto Naskh Arabic', 'Plus Jakarta Sans', sans-serif;
+    line-height: 1.75;
+  }
+
+  /* Accessible visible focus rings */
+  *:focus-visible {
+    outline: 2px solid #0B7A55;
+    outline-offset: 2px;
+  }
+}
+
+/* Smooth, restrained custom scrollbars for panels and main viewport */
+.aagahi-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(11, 122, 85, 0.25) transparent;
+  scroll-behavior: smooth;
+}
+
+.aagahi-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.aagahi-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.aagahi-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(11, 122, 85, 0.22);
+  border-radius: 9999px;
+}
+
+.aagahi-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(11, 122, 85, 0.42);
+}
+
+/* Horizontal scroll strip without visible scrollbar clutter */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Large text accessibility mode */
+html.aagahi-large-text {
+  font-size: 18px;
+}
+
+/* Respect user reduced-motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  html,
+  .aagahi-scroll {
+    scroll-behavior: auto;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

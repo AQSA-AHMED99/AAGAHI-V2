@@ -1,0 +1,17 @@
+{
+  "name": "AAGAHI — Citizen Legal & Government Assistance",
+  "short_name": "AAGAHI",
+  "description": "From Legal Confusion to Clear Action",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#EEF3F0",
+  "theme_color": "#075B43",
+  "icons": [
+    {
+      "src": "/aagahi-mark.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "AAGAHI — Citizen Legal & Government Assistance Platform",
+  "description": "AI-powered legal intelligence, document understanding, and government-services navigation platform for citizens of Pakistan. From legal confusion to clear action.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
