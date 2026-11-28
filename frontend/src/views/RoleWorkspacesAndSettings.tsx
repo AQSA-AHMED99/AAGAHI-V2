@@ -3,7 +3,6 @@ import {
   CheckCircle2,
   XCircle,
   Shield,
-  RefreshCw,
   ExternalLink,
   AlertTriangle,
   UserCheck,
@@ -779,33 +778,6 @@ export function SettingsAndAuthView({
     }
   };
 
-  const switchDemoRole = async (role: 'citizen' | 'lawyer' | 'admin') => {
-    setProfileErr(null);
-    try {
-      const res = await apiFetch<{ token: string; user: UserAccount }>('/api/auth/demo-login', {
-        method: 'POST',
-        body: JSON.stringify({ role }),
-      });
-      onAuthSuccess(res.token, res.user);
-    } catch (err) {
-      setProfileErr(err instanceof Error ? err.message : 'Unable to switch demo role.');
-    }
-  };
-
-  const resetDemo = async () => {
-    setProfileErr(null);
-    setSavedMsg(null);
-    try {
-      const res = await apiFetch<{ token: string; user: UserAccount }>('/api/demo/reset', {
-        method: 'POST',
-      });
-      onAuthSuccess(res.token, res.user);
-      setSavedMsg('Demo dataset reset to clean initial scenarios.');
-    } catch (err) {
-      setProfileErr(err instanceof Error ? err.message : 'Unable to reset demo data.');
-    }
-  };
-
   const handleFunctionalAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthErr(null);
@@ -936,107 +908,60 @@ export function SettingsAndAuthView({
         </div>
       </section>
 
-      {/* Demo Mode Controls */}
-      <section className="rounded-xl border border-[#E1E7E4] bg-white p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-base font-semibold text-[#17231F]">Demo Mode Role Explorer</h3>
-            <p className="text-xs text-[#68766F]">
-              Explore synthetic Citizen, Lawyer, and Admin demo workspaces cleanly isolated from real accounts.
-            </p>
-          </div>
-          {user.isDemo && (
-            <button
-              type="button"
-              onClick={resetDemo}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4DDD8] px-3 py-1.5 text-xs font-medium text-[#17231F] hover:bg-[#F6F8F7]"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>Reset Demo Data</span>
-            </button>
-          )}
-        </div>
-        <div className="flex flex-wrap gap-2.5">
-          <button
-            type="button"
-            onClick={() => switchDemoRole('citizen')}
-            className="rounded-lg border border-[#075B43] bg-[#EAF5EF] px-4 py-2 text-xs font-semibold text-[#075B43]"
-          >
-            Enter Demo Citizen
-          </button>
-          <button
-            type="button"
-            onClick={() => switchDemoRole('lawyer')}
-            className="rounded-lg border border-[#D4DDD8] bg-white px-4 py-2 text-xs font-semibold text-[#17231F] hover:bg-[#F6F8F7]"
-          >
-            Enter Demo Lawyer
-          </button>
-          <button
-            type="button"
-            onClick={() => switchDemoRole('admin')}
-            className="rounded-lg border border-[#D4DDD8] bg-white px-4 py-2 text-xs font-semibold text-[#17231F] hover:bg-[#F6F8F7]"
-          >
-            Enter Demo Admin
-          </button>
-        </div>
-      </section>
-
-      {/* Functional Mode: Real Account Sign-In / Registration / First-Run Admin Claim */}
+      {/* Account Authentication & Management */}
       <section className="rounded-xl border border-[#E1E7E4] bg-white p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EDF1EF] pb-3">
           <div>
             <h3 className="text-base font-semibold text-[#17231F] flex items-center gap-2">
               <UserCheck className="h-4 w-4 text-[#075B43]" />
-              <span>Functional Mode — Real Account Authentication</span>
+              <span>Account Authentication & Management</span>
             </h3>
             <p className="text-xs text-[#68766F]">
-              Register or sign in with your own real private workspace stored in SQLite.
+              Register or sign in with your own real private workspace.
             </p>
           </div>
-          {!user.isDemo && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={onLogout}
-                className="rounded-lg border border-[#D4DDD8] px-3 py-1.5 text-xs font-medium text-[#17231F] hover:bg-[#F6F8F7]"
-              >
-                Sign Out
-              </button>
-              {confirmDeleteAccount ? (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await apiFetch('/api/auth/account', { method: 'DELETE' });
-                        onLogout();
-                      } catch (err) {
-                        setAuthErr(err instanceof Error ? err.message : 'Unable to delete account.');
-                      }
-                    }}
-                    className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white"
-                  >
-                    Confirm Permanent Delete
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteAccount(false)}
-                    className="rounded-lg border border-[#D4DDD8] px-2.5 py-1.5 text-xs text-[#68766F]"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onLogout}
+              className="rounded-lg border border-[#D4DDD8] px-3 py-1.5 text-xs font-medium text-[#17231F] hover:bg-[#F6F8F7]"
+            >
+              Sign Out
+            </button>
+            {confirmDeleteAccount ? (
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setConfirmDeleteAccount(true)}
-                  className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+                  onClick={async () => {
+                    try {
+                      await apiFetch('/api/auth/account', { method: 'DELETE' });
+                      onLogout();
+                    } catch (err) {
+                      setAuthErr(err instanceof Error ? err.message : 'Unable to delete account.');
+                    }
+                  }}
+                  className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white"
                 >
-                  Delete My Account
+                  Confirm Permanent Delete
                 </button>
-              )}
-            </div>
-          )}
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteAccount(false)}
+                  className="rounded-lg border border-[#D4DDD8] px-2.5 py-1.5 text-xs text-[#68766F]"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteAccount(true)}
+                className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+              >
+                Delete My Account
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="inline-flex items-center gap-1 rounded-lg bg-[#F6F8F7] p-1 border border-[#E1E7E4]">

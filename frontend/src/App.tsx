@@ -257,22 +257,6 @@ export default function App() {
     }
   };
 
-  const enterDemo = async (role: 'citizen' | 'lawyer') => {
-    setAuthLoading(true);
-    setAuthError(null);
-    try {
-      const res = await apiFetch<{ token: string; user: UserAccount }>('/api/auth/demo-login', {
-        method: 'POST',
-        body: JSON.stringify({ role }),
-      });
-      handleAuthSuccess(res.token, res.user);
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to open demo workspace.');
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
   const copy = UI_COPY[language];
   const isRtl = language === 'ur';
 
@@ -548,31 +532,6 @@ export default function App() {
               </button>
             </form>
             )}
-
-            <div className="my-5 flex items-center gap-3">
-              <span className="h-px flex-1 bg-[#E1E7E4]" />
-              <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#68766F]">or explore demo</span>
-              <span className="h-px flex-1 bg-[#E1E7E4]" />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                disabled={authLoading}
-                onClick={() => enterDemo('citizen')}
-                className="rounded-lg border border-[#D4DDD8] bg-white px-3 py-2.5 text-xs font-semibold text-[#17231F] hover:border-[#075B43] hover:bg-[#EAF5EF]"
-              >
-                Try Citizen Demo
-              </button>
-              <button
-                type="button"
-                disabled={authLoading}
-                onClick={() => enterDemo('lawyer')}
-                className="rounded-lg border border-[#D4DDD8] bg-white px-3 py-2.5 text-xs font-semibold text-[#17231F] hover:border-[#075B43] hover:bg-[#EAF5EF]"
-              >
-                Try Lawyer Demo
-              </button>
-            </div>
           </section>
         </div>
       </div>
