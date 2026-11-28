@@ -274,12 +274,28 @@ async function startServer() {
         const originUrl = new URL(origin);
         const originHost = originUrl.host;
         const reqHost = req.headers.host || '';
-        const appUrlHost =
-          process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
-            ? new URL(process.env.APP_URL).host
-            : '';
-        const frontendUrl = process.env.FRONTEND_URL || process.env.VITE_FRONTEND_URL;
-        const frontendHost = frontendUrl ? new URL(frontendUrl).host : '';
+
+        const allowedHosts = new Set<string>();
+        if (reqHost) allowedHosts.add(reqHost);
+
+        const frontendEnv = [process.env.FRONTEND_URL, process.env.VITE_FRONTEND_URL]
+          .filter(Boolean)
+          .join(',');
+        for (const raw of frontendEnv.split(',')) {
+          const trimmed = raw.trim();
+          if (!trimmed) continue;
+          try {
+            const parsed = new URL(trimmed.includes('://') ? trimmed : `https://${trimmed}`);
+            allowedHosts.add(parsed.host);
+          } catch {}
+        }
+
+        if (process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL') {
+          try {
+            const appUrl = new URL(process.env.APP_URL.includes('://') ? process.env.APP_URL : `https://${process.env.APP_URL}`);
+            allowedHosts.add(appUrl.host);
+          } catch {}
+        }
 
         const isLocal =
           originHost.startsWith('localhost:') ||
@@ -287,11 +303,7 @@ async function startServer() {
           originHost === 'localhost' ||
           originHost === '127.0.0.1';
 
-        const isAllowed =
-          isLocal ||
-          originHost === reqHost ||
-          (appUrlHost && originHost === appUrlHost) ||
-          (frontendHost && originHost === frontendHost);
+        const isAllowed = isLocal || allowedHosts.has(originHost);
 
         if (isAllowed) {
           res.setHeader('Access-Control-Allow-Origin', origin);
@@ -2458,20 +2470,20 @@ async function startServer() {
 
   // --- ADMIN WORKSPACE ---
   app.get('/api/admin/overview', authMiddleware, requireRole('admin'), (req: AuthRequest, res) => {
-    const users = req.user!.is_demo
+    const users = (req.user!.is_demo
       ? db.prepare("SELECT id, email, name, role, province, city, is_demo, created_at FROM users WHERE is_demo = 1 ORDER BY created_at DESC").all()
-      : db.prepare('SELECT id, email, name, role, province, city, is_demo, created_at FROM users ORDER BY created_at DESC').all();
-    const lawyers = req.user!.is_demo
+      : db.prepare('SELECT id, email, name, role, province, city, is_demo, created_at FROM users ORDER BY created_at DESC').all()) as Array<Record<string, any>>;
+    const lawyers = (req.user!.is_demo
       ? db.prepare('SELECT * FROM lawyer_profiles WHERE is_demo = 1 ORDER BY verification_status ASC').all()
-      : db.prepare('SELECT * FROM lawyer_profiles ORDER BY verification_status ASC').all();
-    const sources = db.prepare('SELECT * FROM legal_sources ORDER BY jurisdiction ASC, title ASC').all() as Array<Record<string, unknown>>;
-    const services = db.prepare('SELECT * FROM government_services ORDER BY category ASC, title ASC').all() as Array<Record<string, unknown>>;
-    const reports = req.user!.is_demo
+      : db.prepare('SELECT * FROM lawyer_profiles ORDER BY verification_status ASC').all()) as Array<Record<string, any>>;
+    const sources = db.prepare('SELECT * FROM legal_sources ORDER BY jurisdiction ASC, title ASC').all() as Array<Record<string, any>>;
+    const services = db.prepare('SELECT * FROM government_services ORDER BY category ASC, title ASC').all() as Array<Record<string, any>>;
+    const reports = (req.user!.is_demo
       ? db.prepare("SELECT * FROM reported_content WHERE user_id IN (SELECT id FROM users WHERE is_demo = 1) ORDER BY created_at DESC").all()
-      : db.prepare('SELECT * FROM reported_content ORDER BY created_at DESC').all();
-    const logs = req.user!.is_demo
+      : db.prepare('SELECT * FROM reported_content ORDER BY created_at DESC').all()) as Array<Record<string, any>>;
+    const logs = (req.user!.is_demo
       ? db.prepare("SELECT * FROM audit_logs WHERE actor_user_id IN (SELECT id FROM users WHERE is_demo = 1) ORDER BY created_at DESC LIMIT 40").all()
-      : db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 40').all();
+      : db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 40').all()) as Array<Record<string, any>>;
     const impactRows = db.prepare(
       `SELECT event_name, is_demo, COUNT(*) as event_count
        FROM impact_events
@@ -2608,8 +2620,9 @@ async function startServer() {
   });
 
   app.patch('/api/admin/sources/:id', authMiddleware, requireRole('admin'), requireRealAdmin, (req: AuthRequest, res) => {
+    const targetId = String(req.params.id);
     const { reviewStatus, active } = req.body ?? {};
-    const existing = db.prepare('SELECT * FROM legal_sources WHERE id = ?').get(req.params.id) as Record<string, unknown> | undefined;
+    const existing = db.prepare('SELECT * FROM legal_sources WHERE id = ?').get(targetId) as Record<string, unknown> | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Source not found.' });
       return;
@@ -2620,16 +2633,17 @@ async function startServer() {
       nextStatus,
       active !== undefined ? (active ? 1 : 0) : Number(existing.active),
       new Date().toISOString().slice(0, 10),
-      req.params.id
+      targetId
     );
-    rebuildSourceChunks(req.params.id);
-    logAudit(req.user!.id, 'admin', 'legal_source_updated', 'legal_source', req.params.id, `Status=${nextStatus}`);
+    rebuildSourceChunks(targetId);
+    logAudit(req.user!.id, 'admin', 'legal_source_updated', 'legal_source', targetId, `Status=${nextStatus}`);
     res.json({ ok: true });
   });
 
   app.patch('/api/admin/services/:id', authMiddleware, requireRole('admin'), requireRealAdmin, (req: AuthRequest, res) => {
+    const targetId = String(req.params.id);
     const { sourceStatus, active } = req.body ?? {};
-    const existing = db.prepare('SELECT * FROM government_services WHERE id = ?').get(req.params.id) as Record<string, unknown> | undefined;
+    const existing = db.prepare('SELECT * FROM government_services WHERE id = ?').get(targetId) as Record<string, unknown> | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Government service not found.' });
       return;
@@ -2638,20 +2652,21 @@ async function startServer() {
       sourceStatus ? String(sourceStatus) : String(existing.source_status),
       active !== undefined ? (active ? 1 : 0) : Number(existing.active),
       new Date().toISOString().slice(0, 10),
-      req.params.id
+      targetId
     );
-    logAudit(req.user!.id, 'admin', 'government_service_updated', 'government_service', req.params.id);
+    logAudit(req.user!.id, 'admin', 'government_service_updated', 'government_service', targetId);
     res.json({ ok: true });
   });
 
   app.patch('/api/admin/reports/:id', authMiddleware, requireRole('admin'), requireRealAdmin, (req: AuthRequest, res) => {
+    const targetId = String(req.params.id);
     const { status, adminNotes } = req.body ?? {};
     db.prepare('UPDATE reported_content SET status = ?, admin_notes = ? WHERE id = ?').run(
       String(status || 'reviewed'),
       String(adminNotes || ''),
-      req.params.id
+      targetId
     );
-    logAudit(req.user!.id, 'admin', 'report_reviewed', 'reported_content', req.params.id);
+    logAudit(req.user!.id, 'admin', 'report_reviewed', 'reported_content', targetId);
     res.json({ ok: true });
   });
 
