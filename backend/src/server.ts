@@ -7,6 +7,12 @@ import multer from 'multer';
 import mammoth from 'mammoth';
 import {
   db,
+  isPostgres,
+  pool,
+  dbQuery,
+  dbQueryOne,
+  dbRun,
+  dbExec,
   initSchema,
   hashPassword,
   verifyPassword,
@@ -26,11 +32,6 @@ import {
 } from './ai.ts';
 import { searchLegalCorpus, rebuildSourceChunks } from './rag.ts';
 import { isOfficialSearchConfigured } from './search.ts';
-
-initSchema();
-seedKnowledgeBase();
-seedDemoData(false);
-db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(new Date().toISOString());
 
 interface AuthUser {
   id: string;
@@ -164,19 +165,19 @@ function formatUser(row: AuthUser) {
   };
 }
 
-function createSession(userId: string): string {
+async function createSession(userId: string): Promise<string> {
   const token = crypto.randomBytes(32).toString('hex');
   const expiresAt = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
-  db.prepare('INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)').run(
+  await dbRun('INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)', [
     token,
     userId,
     expiresAt,
-    new Date().toISOString()
-  );
+    new Date().toISOString(),
+  ]);
   return token;
 }
 
-function authMiddleware(req: AuthRequest, res: Response, next: NextFunction) {
+async function authMiddleware(req: AuthRequest, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Authentication required. Please sign in.' });
@@ -187,21 +188,24 @@ function authMiddleware(req: AuthRequest, res: Response, next: NextFunction) {
     res.status(401).json({ error: 'Invalid authentication token.' });
     return;
   }
-  const row = db
-    .prepare(
-      `SELECT u.* , s.expires_at FROM sessions s
+  try {
+    const row = await dbQueryOne<AuthUser & { expires_at: string | Date }>(
+      `SELECT u.*, s.expires_at FROM sessions s
        JOIN users u ON u.id = s.user_id
-       WHERE s.token = ?`
-    )
-    .get(token) as (AuthUser & { expires_at: string }) | undefined;
+       WHERE s.token = ?`,
+      [token]
+    );
 
-  if (!row || new Date(row.expires_at).getTime() < Date.now()) {
-    res.status(401).json({ error: 'Session expired. Please sign in again.' });
-    return;
+    if (!row || new Date(row.expires_at).getTime() < Date.now()) {
+      res.status(401).json({ error: 'Session expired. Please sign in again.' });
+      return;
+    }
+    req.user = row;
+    req.token = token;
+    next();
+  } catch {
+    res.status(500).json({ error: 'Session verification failed.' });
   }
-  req.user = row;
-  req.token = token;
-  next();
 }
 
 function requireRole(...roles: Array<'citizen' | 'lawyer' | 'admin'>) {
@@ -258,6 +262,15 @@ const aiRateLimiter = createRateLimiter('ai', 40, 5 * 60 * 1000);
 const locationRateLimiter = createRateLimiter('location', 5, 15 * 60 * 1000);
 
 async function startServer() {
+  await initSchema();
+  if (!isPostgres) {
+    seedKnowledgeBase();
+    seedDemoData(false);
+  } else {
+    seedKnowledgeBase();
+  }
+  await dbRun('DELETE FROM sessions WHERE expires_at < ?', [new Date().toISOString()]);
+
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
@@ -417,19 +430,19 @@ async function startServer() {
   });
 
   // --- AUTHENTICATION ---
-  app.get('/api/auth/admin-status', (_req, res) => {
+  app.get('/api/auth/admin-status', async (_req, res) => {
     const envPassSet = Boolean(process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim());
-    const realAdmin = db.prepare('SELECT id FROM users WHERE role = ? AND is_demo = 0 LIMIT 1').get('admin');
+    const realAdmin = await dbQueryOne('SELECT id FROM users WHERE role = ? AND is_demo = 0 LIMIT 1', ['admin']);
     res.json({
       adminClaimed: Boolean(realAdmin),
       envPasscodeConfigured: envPassSet,
     });
   });
 
-  app.post('/api/auth/claim-admin', authRateLimiter, (req, res) => {
+  app.post('/api/auth/claim-admin', authRateLimiter, async (req, res) => {
     const { email, name, password, passcode } = req.body ?? {};
     const envPass = process.env.ADMIN_BOOTSTRAP_PASSCODE?.trim();
-    const realAdmin = db.prepare('SELECT id FROM users WHERE role = ? AND is_demo = 0 LIMIT 1').get('admin');
+    const realAdmin = await dbQueryOne('SELECT id FROM users WHERE role = ? AND is_demo = 0 LIMIT 1', ['admin']);
 
     if (envPass) {
       const provided = String(passcode || '');
@@ -450,7 +463,7 @@ async function startServer() {
     }
 
     const cleanEmail = String(email).trim().toLowerCase();
-    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
+    const existing = await dbQueryOne('SELECT id FROM users WHERE email = ?', [cleanEmail]);
     if (existing) {
       res.status(409).json({ error: 'An account with this email already exists.' });
       return;
@@ -458,15 +471,16 @@ async function startServer() {
 
     const id = newId('usr');
     const now = new Date().toISOString();
-    db.prepare(
+    await dbRun(
       `INSERT INTO users (id, email, name, password_hash, role, preferred_language, province, city, is_demo, created_at)
-       VALUES (?, ?, ?, ?, 'admin', 'en', 'Federal / ICT', 'Islamabad', 0, ?)`
-    ).run(id, cleanEmail, String(name || 'Platform Administrator').trim(), hashPassword(String(password)), now);
+       VALUES (?, ?, ?, ?, 'admin', 'en', 'Federal / ICT', 'Islamabad', 0, ?)`,
+      [id, cleanEmail, String(name || 'Platform Administrator').trim(), hashPassword(String(password)), now]
+    );
 
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as AuthUser;
-    const token = createSession(id);
+    const user = await dbQueryOne<AuthUser>('SELECT * FROM users WHERE id = ?', [id]);
+    const token = await createSession(id);
     logAudit(id, 'admin', 'admin_claimed', 'user', id, 'First-run administrator bootstrap');
-    res.status(201).json({ token, user: formatUser(user) });
+    res.status(201).json({ token, user: user ? formatUser(user) : undefined });
   });
 
 async function sendBrevoOtpEmail(
@@ -535,7 +549,7 @@ async function sendBrevoOtpEmail(
       return;
     }
 
-    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
+    const existing = await dbQueryOne('SELECT id FROM users WHERE email = ?', [cleanEmail]);
     if (existing) {
       res.status(409).json({ error: 'An account with this email already exists.' });
       return;
@@ -559,7 +573,7 @@ async function sendBrevoOtpEmail(
       practiceAreas: Array.isArray(practiceAreas) && practiceAreas.length ? practiceAreas : ['Civil Matters'],
     };
 
-    db.prepare(`
+    await dbRun(`
       INSERT INTO email_otps (email, otp_code, expires_at, payload_json, created_at)
       VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(email) DO UPDATE SET
@@ -567,7 +581,7 @@ async function sendBrevoOtpEmail(
         expires_at = excluded.expires_at,
         payload_json = excluded.payload_json,
         created_at = excluded.created_at
-    `).run(cleanEmail, otpCode, expiresAt, JSON.stringify(payload), now);
+    `, [cleanEmail, otpCode, expiresAt, JSON.stringify(payload), now]);
 
     try {
       const emailResult = await sendBrevoOtpEmail(cleanEmail, payload.name, otpCode, expiryMinutes);
@@ -582,7 +596,7 @@ async function sendBrevoOtpEmail(
     }
   });
 
-  app.post('/api/auth/verify-otp', authRateLimiter, (req, res) => {
+  app.post('/api/auth/verify-otp', authRateLimiter, async (req, res) => {
     const { email, otpCode } = req.body ?? {};
     if (!email || !otpCode) {
       res.status(400).json({ error: 'Email and 6-digit verification code are required.' });
@@ -592,7 +606,7 @@ async function sendBrevoOtpEmail(
     const cleanEmail = String(email).trim().toLowerCase();
     const cleanOtp = String(otpCode).trim();
 
-    const otpRow = db.prepare('SELECT * FROM email_otps WHERE email = ?').get(cleanEmail) as {
+    const otpRow = (await dbQueryOne('SELECT * FROM email_otps WHERE email = ?', [cleanEmail])) as {
       email: string;
       otp_code: string;
       expires_at: string;
@@ -609,9 +623,9 @@ async function sendBrevoOtpEmail(
       return;
     }
 
-    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
+    const existing = await dbQueryOne('SELECT id FROM users WHERE email = ?', [cleanEmail]);
     if (existing) {
-      db.prepare('DELETE FROM email_otps WHERE email = ?').run(cleanEmail);
+      await dbRun('DELETE FROM email_otps WHERE email = ?', [cleanEmail]);
       res.status(409).json({ error: 'An account with this email already exists.' });
       return;
     }
@@ -637,53 +651,55 @@ async function sendBrevoOtpEmail(
     const id = newId('usr');
     const now = new Date().toISOString();
 
-    db.prepare(
+    await dbRun(
       `INSERT INTO users (id, email, name, password_hash, role, preferred_language, province, city, is_demo, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
-    ).run(
-      id,
-      cleanEmail,
-      payload.name,
-      hashPassword(payload.password),
-      payload.role,
-      payload.preferredLanguage,
-      payload.province,
-      payload.city,
-      now
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      [
+        id,
+        cleanEmail,
+        payload.name,
+        hashPassword(payload.password),
+        payload.role,
+        payload.preferredLanguage,
+        payload.province,
+        payload.city,
+        now,
+      ]
     );
 
     if (payload.role === 'lawyer') {
       const hasBarNo = Boolean(payload.barCouncilNo && payload.barCouncilNo.length > 2);
-      db.prepare(
+      await dbRun(
         `INSERT INTO lawyer_profiles (
           id, user_id, full_name, bar_council_no, province, city, practice_areas_json,
           languages_json, consultation_mode, experience_years, verification_status, bio, is_demo
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
-      ).run(
-        newId('lp'),
-        id,
-        payload.name,
-        payload.barCouncilNo || '',
-        payload.province,
-        payload.city,
-        JSON.stringify(payload.practiceAreas || ['Civil Matters']),
-        JSON.stringify(['Urdu', 'English']),
-        'Online & In-Person',
-        null,
-        hasBarNo ? 'pending' : 'incomplete',
-        ''
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        [
+          newId('lp'),
+          id,
+          payload.name,
+          payload.barCouncilNo || '',
+          payload.province,
+          payload.city,
+          JSON.stringify(payload.practiceAreas || ['Civil Matters']),
+          JSON.stringify(['Urdu', 'English']),
+          'Online & In-Person',
+          null,
+          hasBarNo ? 'pending' : 'incomplete',
+          '',
+        ]
       );
     }
 
-    db.prepare('DELETE FROM email_otps WHERE email = ?').run(cleanEmail);
+    await dbRun('DELETE FROM email_otps WHERE email = ?', [cleanEmail]);
 
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as AuthUser;
-    const token = createSession(id);
+    const user = (await dbQueryOne('SELECT * FROM users WHERE id = ?', [id])) as unknown as AuthUser;
+    const token = await createSession(id);
     logAudit(id, payload.role, 'user_registered', 'user', id, `Registered with verified email: ${cleanEmail}`);
     res.status(201).json({ token, user: formatUser(user) });
   });
 
-  app.post('/api/auth/register', authRateLimiter, (req, res) => {
+  app.post('/api/auth/register', authRateLimiter, async (req, res) => {
     const { email, name, password, role, province, city, preferredLanguage, barCouncilNo, practiceAreas } = req.body ?? {};
     if (!email || !name || !password || String(password).length < 6) {
       res.status(400).json({ error: 'Name, email, and password (at least 6 characters) are required.' });
@@ -691,7 +707,7 @@ async function sendBrevoOtpEmail(
     }
     const cleanRole = role === 'lawyer' ? 'lawyer' : 'citizen';
     const cleanEmail = String(email).trim().toLowerCase();
-    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
+    const existing = await dbQueryOne('SELECT id FROM users WHERE email = ?', [cleanEmail]);
     if (existing) {
       res.status(409).json({ error: 'An account with this email already exists.' });
       return;
@@ -703,57 +719,59 @@ async function sendBrevoOtpEmail(
     const prov = String(province || '').trim().slice(0, 80);
     const cty = String(city || '').trim().slice(0, 80);
 
-    db.prepare(
+    await dbRun(
       `INSERT INTO users (id, email, name, password_hash, role, preferred_language, province, city, is_demo, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
-    ).run(id, cleanEmail, String(name).trim(), hashPassword(String(password)), cleanRole, lang, prov, cty, now);
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      [id, cleanEmail, String(name).trim(), hashPassword(String(password)), cleanRole, lang, prov, cty, now]
+    );
 
     if (cleanRole === 'lawyer') {
       const hasBarNo = Boolean(barCouncilNo && String(barCouncilNo).trim().length > 2);
-      db.prepare(
+      await dbRun(
         `INSERT INTO lawyer_profiles (
           id, user_id, full_name, bar_council_no, province, city, practice_areas_json,
           languages_json, consultation_mode, experience_years, verification_status, bio, is_demo
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
-      ).run(
-        newId('lp'),
-        id,
-        String(name).trim(),
-        String(barCouncilNo || '').trim(),
-        prov,
-        cty,
-        JSON.stringify(Array.isArray(practiceAreas) && practiceAreas.length ? practiceAreas : ['Civil Matters']),
-        JSON.stringify(['Urdu', 'English']),
-        'Online & In-Person',
-        null,
-        hasBarNo ? 'pending' : 'incomplete',
-        ''
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        [
+          newId('lp'),
+          id,
+          String(name).trim(),
+          String(barCouncilNo || '').trim(),
+          prov,
+          cty,
+          JSON.stringify(Array.isArray(practiceAreas) && practiceAreas.length ? practiceAreas : ['Civil Matters']),
+          JSON.stringify(['Urdu', 'English']),
+          'Online & In-Person',
+          null,
+          hasBarNo ? 'pending' : 'incomplete',
+          '',
+        ]
       );
     }
 
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as AuthUser;
-    const token = createSession(id);
+    const user = (await dbQueryOne('SELECT * FROM users WHERE id = ?', [id])) as unknown as AuthUser;
+    const token = await createSession(id);
     logAudit(id, cleanRole, 'user_registered', 'user', id);
     res.status(201).json({ token, user: formatUser(user) });
   });
 
-  app.post('/api/auth/login', authRateLimiter, (req, res) => {
+  app.post('/api/auth/login', authRateLimiter, async (req, res) => {
     const { email, password } = req.body ?? {};
     if (!email || !password) {
       res.status(400).json({ error: 'Email and password are required.' });
       return;
     }
     const cleanEmail = String(email).trim().toLowerCase();
-    const user = db.prepare('SELECT * FROM users WHERE email = ?').get(cleanEmail) as (AuthUser & { password_hash: string }) | undefined;
+    const user = (await dbQueryOne('SELECT * FROM users WHERE email = ?', [cleanEmail])) as (AuthUser & { password_hash: string }) | undefined;
     if (!user || !verifyPassword(String(password), user.password_hash)) {
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
-    const token = createSession(user.id);
+    const token = await createSession(user.id);
     res.json({ token, user: formatUser(user) });
   });
 
-  app.post('/api/auth/demo-login', (req, res) => {
+  app.post('/api/auth/demo-login', async (req, res) => {
     const { role } = req.body ?? {};
     if (role === 'admin' && !DEMO_MODE_ENABLED) {
       res.status(403).json({
@@ -767,19 +785,19 @@ async function sendBrevoOtpEmail(
         : role === 'admin'
         ? 'demo_admin_1'
         : 'demo_citizen_1';
-    seedDemoData(false);
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId) as AuthUser | undefined;
+    if (!isPostgres) seedDemoData(false);
+    const user = (await dbQueryOne('SELECT * FROM users WHERE id = ?', [targetId])) as AuthUser | undefined;
     if (!user) {
       res.status(500).json({ error: 'Demo profile could not be initialized.' });
       return;
     }
-    const token = createSession(user.id);
+    const token = await createSession(user.id);
     res.json({ token, user: formatUser(user) });
   });
 
-  app.post('/api/auth/logout', authMiddleware, (req: AuthRequest, res) => {
+  app.post('/api/auth/logout', authMiddleware, async (req: AuthRequest, res) => {
     if (req.token) {
-      db.prepare('DELETE FROM sessions WHERE token = ?').run(req.token);
+      await dbRun('DELETE FROM sessions WHERE token = ?', [req.token]);
     }
     res.json({ ok: true });
   });
@@ -788,28 +806,28 @@ async function sendBrevoOtpEmail(
     res.json({ user: formatUser(req.user!) });
   });
 
-  app.patch('/api/auth/profile', authMiddleware, (req: AuthRequest, res) => {
+  app.patch('/api/auth/profile', authMiddleware, async (req: AuthRequest, res) => {
     const { name, preferredLanguage, province, city } = req.body ?? {};
     const u = req.user!;
     const lang = preferredLanguage === 'ur' || preferredLanguage === 'roman' || preferredLanguage === 'en' ? preferredLanguage : u.preferred_language;
-    db.prepare('UPDATE users SET name = ?, preferred_language = ?, province = ?, city = ? WHERE id = ?').run(
+    await dbRun('UPDATE users SET name = ?, preferred_language = ?, province = ?, city = ? WHERE id = ?', [
       name ? String(name).trim() : u.name,
       lang,
       province ? String(province).trim() : u.province,
       city ? String(city).trim() : u.city,
-      u.id
-    );
-    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(u.id) as unknown as AuthUser;
+      u.id,
+    ]);
+    const updated = (await dbQueryOne('SELECT * FROM users WHERE id = ?', [u.id])) as unknown as AuthUser;
     res.json({ user: formatUser(updated) });
   });
 
-  app.delete('/api/auth/account', authMiddleware, (req: AuthRequest, res) => {
+  app.delete('/api/auth/account', authMiddleware, async (req: AuthRequest, res) => {
     if (req.user!.is_demo) {
       res.status(403).json({ error: 'Demo accounts cannot be deleted. Use Reset Demo Data instead.' });
       return;
     }
     const uid = req.user!.id;
-    const docs = db.prepare('SELECT stored_path FROM documents WHERE user_id = ?').all(uid) as Array<{ stored_path: string }>;
+    const docs = (await dbQuery('SELECT stored_path FROM documents WHERE user_id = ?', [uid])) as Array<{ stored_path: string }>;
     for (const d of docs) {
       if (d.stored_path && d.stored_path.startsWith(UPLOAD_ROOT + path.sep) && fs.existsSync(d.stored_path)) {
         try {
@@ -820,18 +838,18 @@ async function sendBrevoOtpEmail(
       }
     }
     logAudit(uid, req.user!.role, 'account_deleted', 'user', uid, 'Self-service account & data removal');
-    db.prepare('DELETE FROM users WHERE id = ?').run(uid);
+    await dbRun('DELETE FROM users WHERE id = ?', [uid]);
     res.json({ ok: true });
   });
 
-  app.post('/api/demo/reset', authMiddleware, (req: AuthRequest, res) => {
+  app.post('/api/demo/reset', authMiddleware, async (req: AuthRequest, res) => {
     if (!req.user!.is_demo) {
       res.status(403).json({ error: 'Demo reset is only available inside Demo Mode.' });
       return;
     }
     seedDemoData(true);
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user!.id) as unknown as AuthUser;
-    const token = createSession(user.id);
+    const user = (await dbQueryOne('SELECT * FROM users WHERE id = ?', [req.user!.id])) as unknown as AuthUser;
+    const token = await createSession(user.id);
     res.json({ ok: true, token, user: formatUser(user) });
   });
 
@@ -1057,45 +1075,51 @@ async function sendBrevoOtpEmail(
   });
 
   // --- DOCUMENTS & DOCUMENT INTELLIGENCE ---
-  app.get('/api/documents', authMiddleware, (req: AuthRequest, res) => {
-    const docs = db
-      .prepare('SELECT * FROM documents WHERE user_id = ? ORDER BY created_at DESC')
-      .all(req.user!.id) as Array<Record<string, unknown>>;
-
-    const getFields = db.prepare('SELECT * FROM document_fields WHERE document_id = ?');
-    const getIntegrityEvents = db.prepare(
-      `SELECT event_type, recorded_sha256, observed_sha256, result, created_at
-       FROM document_integrity_events WHERE document_id = ? ORDER BY created_at DESC LIMIT 20`
+  app.get('/api/documents', authMiddleware, async (req: AuthRequest, res) => {
+    const docs = await dbQuery<Record<string, unknown>>(
+      'SELECT * FROM documents WHERE user_id = ? ORDER BY created_at DESC',
+      [req.user!.id]
     );
-    const formatted = docs.map((d) => ({
-      id: d.id,
-      userId: d.user_id,
-      caseId: d.case_id,
-      folder: d.folder,
-      originalName: d.original_name,
-      mimeType: d.mime_type,
-      sizeBytes: d.size_bytes,
-      sha256: String(d.sha256 || ''),
-      integrityEvents: getIntegrityEvents.all(String(d.id)),
-      docType: d.doc_type,
-      languageDetected: d.language_detected,
-      rawExtractedText: d.raw_extracted_text,
-      ocrConfidence: d.ocr_confidence,
-      analysis: d.analysis_json ? JSON.parse(String(d.analysis_json)) : null,
-      fields: (getFields.all(String(d.id)) as Array<Record<string, unknown>>).map((f) => ({
-        id: f.id,
-        documentId: f.document_id,
-        fieldKey: f.field_key,
-        fieldLabel: f.field_label,
-        rawValue: f.raw_value,
-        confirmedValue: f.confirmed_value,
-        confidence: f.confidence,
-        isUserConfirmed: Boolean(f.is_user_confirmed),
-        pageNumber: f.page_number,
-      })),
-      isDemo: Boolean(d.is_demo),
-      createdAt: d.created_at,
-    }));
+
+    const formatted = await Promise.all(
+      docs.map(async (d) => {
+        const integrityEvents = await dbQuery(
+          `SELECT event_type, recorded_sha256, observed_sha256, result, created_at
+           FROM document_integrity_events WHERE document_id = ? ORDER BY created_at DESC LIMIT 20`,
+          [String(d.id)]
+        );
+        const fields = await dbQuery('SELECT * FROM document_fields WHERE document_id = ?', [String(d.id)]);
+        return {
+          id: d.id,
+          userId: d.user_id,
+          caseId: d.case_id,
+          folder: d.folder,
+          originalName: d.original_name,
+          mimeType: d.mime_type,
+          sizeBytes: d.size_bytes,
+          sha256: String(d.sha256 || ''),
+          integrityEvents,
+          docType: d.doc_type,
+          languageDetected: d.language_detected,
+          rawExtractedText: d.raw_extracted_text,
+          ocrConfidence: d.ocr_confidence,
+          analysis: d.analysis_json ? (typeof d.analysis_json === 'string' ? JSON.parse(d.analysis_json) : d.analysis_json) : null,
+          fields: fields.map((f: Record<string, unknown>) => ({
+            id: f.id,
+            documentId: f.document_id,
+            fieldKey: f.field_key,
+            fieldLabel: f.field_label,
+            rawValue: f.raw_value,
+            confirmedValue: f.confirmed_value,
+            confidence: f.confidence,
+            isUserConfirmed: Boolean(f.is_user_confirmed),
+            pageNumber: f.page_number,
+          })),
+          isDemo: Boolean(d.is_demo),
+          createdAt: d.created_at,
+        };
+      })
+    );
     res.json({ documents: formatted });
   });
 
@@ -1205,7 +1229,7 @@ async function sendBrevoOtpEmail(
       const folder = String(req.body?.folder || 'General').trim();
       const caseId = req.body?.caseId ? String(req.body.caseId) : null;
       if (caseId) {
-        const ownedCase = db.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').get(caseId, req.user!.id);
+        const ownedCase = await dbQueryOne('SELECT id FROM cases WHERE id = ? AND user_id = ?', [caseId, req.user!.id]);
         if (!ownedCase) {
           res.status(403).json({ error: 'Target case does not belong to your account.' });
           return;
@@ -1274,28 +1298,29 @@ async function sendBrevoOtpEmail(
 
       const docId = newId('doc');
       const now = new Date().toISOString();
-      db.prepare(
+      await dbRun(
         `INSERT INTO documents (
           id, user_id, case_id, folder, original_name, stored_path, mime_type, size_bytes,
           doc_type, language_detected, raw_extracted_text, ocr_confidence, analysis_json, is_demo, created_at, sha256
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        docId,
-        req.user!.id,
-        caseId,
-        folder,
-        file.originalname,
-        targetPath,
-        canonicalMime,
-        file.size,
-        aiResult.docType || 'Other',
-        aiResult.languageDetected || 'Mixed',
-        aiResult.rawExtractedText || textContent || '',
-        aiResult.ocrConfidence || 'medium',
-        JSON.stringify(aiResult.analysis),
-        req.user!.is_demo,
-        now,
-        sha256
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          docId,
+          req.user!.id,
+          caseId,
+          folder,
+          file.originalname,
+          targetPath,
+          canonicalMime,
+          file.size,
+          aiResult.docType || 'Other',
+          aiResult.languageDetected || 'Mixed',
+          aiResult.rawExtractedText || textContent || '',
+          aiResult.ocrConfidence || 'medium',
+          JSON.stringify(aiResult.analysis),
+          req.user!.is_demo,
+          now,
+          sha256,
+        ]
       );
       documentPersisted = true;
 
@@ -1308,55 +1333,57 @@ async function sendBrevoOtpEmail(
         result: 'recorded',
       });
 
-      const insertField = db.prepare(
-        `INSERT INTO document_fields (id, document_id, field_key, field_label, raw_value, confirmed_value, confidence, is_user_confirmed, page_number)
-         VALUES (?, ?, ?, ?, ?, '', ?, 0, ?)`
+      const savedFields = await Promise.all(
+        (aiResult.extractedFields || []).map(async (f: Record<string, unknown>) => {
+          const fid = newId('fld');
+          const conf = ['high', 'needs_confirmation', 'not_detected', 'unreadable'].includes(String(f.confidence))
+            ? String(f.confidence)
+            : 'needs_confirmation';
+          await dbRun(
+            `INSERT INTO document_fields (id, document_id, field_key, field_label, raw_value, confirmed_value, confidence, is_user_confirmed, page_number)
+             VALUES (?, ?, ?, ?, ?, '', ?, 0, ?)`,
+            [
+              fid,
+              docId,
+              String(f.fieldKey || 'field'),
+              String(f.fieldLabel || 'Field'),
+              String(f.rawValue || ''),
+              conf,
+              Number(f.pageNumber || 1),
+            ]
+          );
+          return {
+            id: fid,
+            documentId: docId,
+            fieldKey: String(f.fieldKey || 'field'),
+            fieldLabel: String(f.fieldLabel || 'Field'),
+            rawValue: String(f.rawValue || ''),
+            confirmedValue: '',
+            confidence: conf,
+            isUserConfirmed: false,
+            pageNumber: Number(f.pageNumber || 1),
+          };
+        })
       );
-      const savedFields = (aiResult.extractedFields || []).map((f: Record<string, unknown>) => {
-        const fid = newId('fld');
-        const conf = ['high', 'needs_confirmation', 'not_detected', 'unreadable'].includes(String(f.confidence))
-          ? String(f.confidence)
-          : 'needs_confirmation';
-        insertField.run(
-          fid,
-          docId,
-          String(f.fieldKey || 'field'),
-          String(f.fieldLabel || 'Field'),
-          String(f.rawValue || ''),
-          conf,
-          Number(f.pageNumber || 1)
-        );
-        return {
-          id: fid,
-          documentId: docId,
-          fieldKey: String(f.fieldKey || 'field'),
-          fieldLabel: String(f.fieldLabel || 'Field'),
-          rawValue: String(f.rawValue || ''),
-          confirmedValue: '',
-          confidence: conf,
-          isUserConfirmed: false,
-          pageNumber: Number(f.pageNumber || 1),
-        };
-      });
 
-      db.prepare('INSERT INTO document_access_logs (id, document_id, actor_user_id, action, created_at) VALUES (?, ?, ?, ?, ?)').run(
+      await dbRun('INSERT INTO document_access_logs (id, document_id, actor_user_id, action, created_at) VALUES (?, ?, ?, ?, ?)', [
         newId('dlog'),
         docId,
         req.user!.id,
         aiWarning ? 'uploaded_pending_ai' : 'uploaded_and_analyzed',
-        now
-      );
+        now,
+      ]);
 
       if (caseId) {
-        db.prepare('INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+        await dbRun('INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [
           newId('evt'),
           caseId,
           'document_uploaded',
           `Uploaded ${file.originalname}`,
           aiWarning ? 'Uploaded (AI analysis pending)' : `Classified as ${aiResult.docType}`,
           now.slice(0, 10),
-          now
-        );
+          now,
+        ]);
       }
 
       res.status(201).json({
@@ -1403,9 +1430,7 @@ async function sendBrevoOtpEmail(
         res.status(400).json({ error: 'Explicit consent is required before sending this document to Google Gemini.' });
         return;
       }
-      const doc = db
-        .prepare('SELECT * FROM documents WHERE id = ? AND user_id = ?')
-        .get(req.params.id, req.user!.id) as Record<string, unknown> | undefined;
+      const doc = (await dbQueryOne('SELECT * FROM documents WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id])) as Record<string, unknown> | undefined;
       if (!doc) {
         res.status(404).json({ error: 'Document not found.' });
         return;
@@ -1436,59 +1461,62 @@ async function sendBrevoOtpEmail(
         base64Data,
       });
 
-      db.prepare(
+      await dbRun(
         `UPDATE documents
          SET doc_type = ?, language_detected = ?, raw_extracted_text = ?, ocr_confidence = ?, analysis_json = ?
-         WHERE id = ? AND user_id = ?`
-      ).run(
-        aiResult.docType || 'Other',
-        aiResult.languageDetected || 'Mixed',
-        aiResult.rawExtractedText || textContent || String(doc.raw_extracted_text || ''),
-        aiResult.ocrConfidence || 'medium',
-        JSON.stringify(aiResult.analysis),
-        String(doc.id),
-        req.user!.id
-      );
-
-      db.prepare('DELETE FROM document_fields WHERE document_id = ?').run(String(doc.id));
-      const insertField = db.prepare(
-        `INSERT INTO document_fields (id, document_id, field_key, field_label, raw_value, confirmed_value, confidence, is_user_confirmed, page_number)
-         VALUES (?, ?, ?, ?, ?, '', ?, 0, ?)`
-      );
-      const savedFields = (aiResult.extractedFields || []).map((f: Record<string, unknown>) => {
-        const fid = newId('fld');
-        const conf = ['high', 'needs_confirmation', 'not_detected', 'unreadable'].includes(String(f.confidence))
-          ? String(f.confidence)
-          : 'needs_confirmation';
-        insertField.run(
-          fid,
+         WHERE id = ? AND user_id = ?`,
+        [
+          aiResult.docType || 'Other',
+          aiResult.languageDetected || 'Mixed',
+          aiResult.rawExtractedText || textContent || String(doc.raw_extracted_text || ''),
+          aiResult.ocrConfidence || 'medium',
+          JSON.stringify(aiResult.analysis),
           String(doc.id),
-          String(f.fieldKey || 'field'),
-          String(f.fieldLabel || 'Field'),
-          String(f.rawValue || ''),
-          conf,
-          Number(f.pageNumber || 1)
-        );
-        return {
-          id: fid,
-          documentId: String(doc.id),
-          fieldKey: String(f.fieldKey || 'field'),
-          fieldLabel: String(f.fieldLabel || 'Field'),
-          rawValue: String(f.rawValue || ''),
-          confirmedValue: '',
-          confidence: conf,
-          isUserConfirmed: false,
-          pageNumber: Number(f.pageNumber || 1),
-        };
-      });
+          req.user!.id,
+        ]
+      );
 
-      db.prepare('INSERT INTO document_access_logs (id, document_id, actor_user_id, action, created_at) VALUES (?, ?, ?, ?, ?)').run(
+      await dbRun('DELETE FROM document_fields WHERE document_id = ?', [String(doc.id)]);
+      const savedFields = await Promise.all(
+        (aiResult.extractedFields || []).map(async (f: Record<string, unknown>) => {
+          const fid = newId('fld');
+          const conf = ['high', 'needs_confirmation', 'not_detected', 'unreadable'].includes(String(f.confidence))
+            ? String(f.confidence)
+            : 'needs_confirmation';
+          await dbRun(
+            `INSERT INTO document_fields (id, document_id, field_key, field_label, raw_value, confirmed_value, confidence, is_user_confirmed, page_number)
+             VALUES (?, ?, ?, ?, ?, '', ?, 0, ?)`,
+            [
+              fid,
+              String(doc.id),
+              String(f.fieldKey || 'field'),
+              String(f.fieldLabel || 'Field'),
+              String(f.rawValue || ''),
+              conf,
+              Number(f.pageNumber || 1),
+            ]
+          );
+          return {
+            id: fid,
+            documentId: String(doc.id),
+            fieldKey: String(f.fieldKey || 'field'),
+            fieldLabel: String(f.fieldLabel || 'Field'),
+            rawValue: String(f.rawValue || ''),
+            confirmedValue: '',
+            confidence: conf,
+            isUserConfirmed: false,
+            pageNumber: Number(f.pageNumber || 1),
+          };
+        })
+      );
+
+      await dbRun('INSERT INTO document_access_logs (id, document_id, actor_user_id, action, created_at) VALUES (?, ?, ?, ?, ?)', [
         newId('dlog'),
         String(doc.id),
         req.user!.id,
         'reanalyzed_by_ai',
-        new Date().toISOString()
-      );
+        new Date().toISOString(),
+      ]);
 
       res.json({
         document: {
@@ -1516,25 +1544,22 @@ async function sendBrevoOtpEmail(
     }
   });
 
-  app.patch('/api/documents/:docId/fields/:fieldId', authMiddleware, (req: AuthRequest, res) => {
+  app.patch('/api/documents/:docId/fields/:fieldId', authMiddleware, async (req: AuthRequest, res) => {
     const { confirmedValue } = req.body ?? {};
-    const doc = db.prepare('SELECT id FROM documents WHERE id = ? AND user_id = ?').get(req.params.docId, req.user!.id);
+    const doc = await dbQueryOne('SELECT id FROM documents WHERE id = ? AND user_id = ?', [req.params.docId, req.user!.id]);
     if (!doc) {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
-    db.prepare('UPDATE document_fields SET confirmed_value = ?, is_user_confirmed = 1 WHERE id = ? AND document_id = ?').run(
-      String(confirmedValue ?? ''),
-      req.params.fieldId,
-      req.params.docId
+    await dbRun(
+      'UPDATE document_fields SET confirmed_value = ?, is_user_confirmed = 1 WHERE id = ? AND document_id = ?',
+      [String(confirmedValue ?? ''), req.params.fieldId, req.params.docId]
     );
     res.json({ ok: true });
   });
 
-  app.get('/api/documents/:id/preview', authMiddleware, (req: AuthRequest, res) => {
-    const doc = db
-      .prepare('SELECT * FROM documents WHERE id = ? AND user_id = ?')
-      .get(req.params.id, req.user!.id) as Record<string, unknown> | undefined;
+  app.get('/api/documents/:id/preview', authMiddleware, async (req: AuthRequest, res) => {
+    const doc = (await dbQueryOne('SELECT * FROM documents WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id])) as Record<string, unknown> | undefined;
     if (!doc) {
       res.status(404).json({ error: 'Document not found.' });
       return;
@@ -1550,21 +1575,19 @@ async function sendBrevoOtpEmail(
     res.send(String(doc.raw_extracted_text || ''));
   });
 
-  app.get('/api/documents/:id/download', authMiddleware, (req: AuthRequest, res) => {
-    const doc = db
-      .prepare('SELECT * FROM documents WHERE id = ? AND user_id = ?')
-      .get(req.params.id, req.user!.id) as Record<string, unknown> | undefined;
+  app.get('/api/documents/:id/download', authMiddleware, async (req: AuthRequest, res) => {
+    const doc = (await dbQueryOne('SELECT * FROM documents WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id])) as Record<string, unknown> | undefined;
     if (!doc) {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
-    db.prepare('INSERT INTO document_access_logs (id, document_id, actor_user_id, action, created_at) VALUES (?, ?, ?, ?, ?)').run(
+    await dbRun('INSERT INTO document_access_logs (id, document_id, actor_user_id, action, created_at) VALUES (?, ?, ?, ?, ?)', [
       newId('dlog'),
       String(doc.id),
       req.user!.id,
       'downloaded',
-      new Date().toISOString()
-    );
+      new Date().toISOString(),
+    ]);
     logDocumentIntegrityEvent({
       documentId: String(doc.id),
       actorUserId: req.user!.id,
@@ -1583,10 +1606,8 @@ async function sendBrevoOtpEmail(
     res.send(String(doc.raw_extracted_text || ''));
   });
 
-  app.post('/api/documents/:id/verify-integrity', authMiddleware, (req: AuthRequest, res) => {
-    const doc = db
-      .prepare('SELECT id, stored_path, sha256 FROM documents WHERE id = ? AND user_id = ?')
-      .get(req.params.id, req.user!.id) as
+  app.post('/api/documents/:id/verify-integrity', authMiddleware, async (req: AuthRequest, res) => {
+    const doc = (await dbQueryOne('SELECT id, stored_path, sha256 FROM documents WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id])) as
       | { id: string; stored_path: string; sha256: string }
       | undefined;
     if (!doc) {
@@ -1636,10 +1657,8 @@ async function sendBrevoOtpEmail(
     });
   });
 
-  app.delete('/api/documents/:id', authMiddleware, (req: AuthRequest, res) => {
-    const doc = db
-      .prepare('SELECT * FROM documents WHERE id = ? AND user_id = ?')
-      .get(req.params.id, req.user!.id) as Record<string, unknown> | undefined;
+  app.delete('/api/documents/:id', authMiddleware, async (req: AuthRequest, res) => {
+    const doc = (await dbQueryOne('SELECT * FROM documents WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id])) as Record<string, unknown> | undefined;
     if (!doc) {
       res.status(404).json({ error: 'Document not found.' });
       return;
@@ -1656,7 +1675,7 @@ async function sendBrevoOtpEmail(
       String(doc.id),
       'User-requested document deletion; per-document integrity events are removed with the document.'
     );
-    db.prepare('DELETE FROM documents WHERE id = ?').run(req.params.id);
+    await dbRun('DELETE FROM documents WHERE id = ?', [req.params.id]);
     res.json({ ok: true });
   });
 
@@ -1883,8 +1902,8 @@ async function sendBrevoOtpEmail(
   });
 
   // --- MY CASES ---
-  app.get('/api/cases', authMiddleware, (req: AuthRequest, res) => {
-    const rows = db.prepare('SELECT * FROM cases WHERE user_id = ? ORDER BY updated_at DESC').all(req.user!.id) as Array<Record<string, unknown>>;
+  app.get('/api/cases', authMiddleware, async (req: AuthRequest, res) => {
+    const rows = (await dbQuery('SELECT * FROM cases WHERE user_id = ? ORDER BY updated_at DESC', [req.user!.id])) as Array<Record<string, unknown>>;
     res.json({
       cases: rows.map((r) => ({
         id: r.id,
@@ -1894,7 +1913,7 @@ async function sendBrevoOtpEmail(
         description: r.description,
         jurisdiction: r.jurisdiction,
         location: r.location,
-        parties: JSON.parse(String(r.parties_json || '[]')),
+        parties: typeof r.parties_json === 'string' ? JSON.parse(r.parties_json || '[]') : (r.parties_json || []),
         status: r.status,
         aiSummary: r.ai_summary,
         userConfirmedSummary: r.user_confirmed_summary,
@@ -1905,7 +1924,7 @@ async function sendBrevoOtpEmail(
     });
   });
 
-  app.post('/api/cases', authMiddleware, (req: AuthRequest, res) => {
+  app.post('/api/cases', authMiddleware, async (req: AuthRequest, res) => {
     const { title, category, description, jurisdiction, location, parties, aiSummary } = req.body ?? {};
     if (!title || !description) {
       res.status(400).json({ error: 'Case title and description are required.' });
@@ -1913,66 +1932,69 @@ async function sendBrevoOtpEmail(
     }
     const id = newId('case');
     const now = new Date().toISOString();
-    db.prepare(
+    await dbRun(
       `INSERT INTO cases (
         id, user_id, title, category, description, jurisdiction, location, parties_json,
         status, ai_summary, user_confirmed_summary, is_demo, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'New', ?, '', ?, ?, ?)`
-    ).run(
-      id,
-      req.user!.id,
-      String(title).trim(),
-      String(category || 'Citizen matter'),
-      String(description).trim(),
-      String(jurisdiction || req.user!.province),
-      String(location || req.user!.city),
-      JSON.stringify(Array.isArray(parties) ? parties : []),
-      String(aiSummary || ''),
-      req.user!.is_demo,
-      now,
-      now
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'New', ?, '', ?, ?, ?)`,
+      [
+        id,
+        req.user!.id,
+        String(title).trim(),
+        String(category || 'Citizen matter'),
+        String(description).trim(),
+        String(jurisdiction || req.user!.province),
+        String(location || req.user!.city),
+        JSON.stringify(Array.isArray(parties) ? parties : []),
+        String(aiSummary || ''),
+        req.user!.is_demo,
+        now,
+        now,
+      ]
     );
 
-    db.prepare('INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-      newId('evt'),
-      id,
-      'case_created',
-      'Matter Workspace Created',
-      String(description).trim().slice(0, 140),
-      now.slice(0, 10),
-      now
+    await dbRun(
+      'INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [
+        newId('evt'),
+        id,
+        'case_created',
+        'Matter Workspace Created',
+        String(description).trim().slice(0, 140),
+        now.slice(0, 10),
+        now,
+      ]
     );
 
     res.status(201).json({ id });
   });
 
-  app.get('/api/cases/:id', authMiddleware, (req: AuthRequest, res) => {
-    const c = db.prepare('SELECT * FROM cases WHERE id = ? AND user_id = ?').get(req.params.id, req.user!.id) as Record<string, unknown> | undefined;
+  app.get('/api/cases/:id', authMiddleware, async (req: AuthRequest, res) => {
+    const c = (await dbQueryOne('SELECT * FROM cases WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id])) as Record<string, unknown> | undefined;
     if (!c) {
       res.status(404).json({ error: 'Case not found.' });
       return;
     }
-    const events = db
-      .prepare(
-        `SELECT e.*, d.original_name as document_name FROM case_events e
-         LEFT JOIN documents d ON d.id = e.document_id
-         WHERE e.case_id = ? ORDER BY e.event_date DESC, e.created_at DESC`
-      )
-      .all(req.params.id);
-    const tasks = db.prepare('SELECT * FROM case_tasks WHERE case_id = ? ORDER BY status ASC, due_date ASC').all(req.params.id);
-    const documents = db.prepare('SELECT id, original_name, doc_type, ocr_confidence, created_at FROM documents WHERE case_id = ?').all(req.params.id);
-    const drafts = db.prepare('SELECT id, title, draft_type, status, updated_at FROM drafts WHERE case_id = ?').all(req.params.id);
-    const consultations = db
-      .prepare(
-        `SELECT cr.*, lp.full_name as lawyer_name, lp.verification_status as lawyer_verification_status
-         FROM consultation_requests cr
-         JOIN lawyer_profiles lp ON lp.id = cr.lawyer_profile_id
-         WHERE cr.case_id = ?`
-      )
-      .all(req.params.id);
-    const savedResearch = db
-      .prepare('SELECT id, question, jurisdiction, answer_json, citations_json, created_at FROM saved_research WHERE case_id = ? AND user_id = ? ORDER BY created_at DESC')
-      .all(req.params.id, req.user!.id) as Array<Record<string, unknown>>;
+    const events = await dbQuery(
+      `SELECT e.*, d.original_name as document_name FROM case_events e
+       LEFT JOIN documents d ON d.id = e.document_id
+       WHERE e.case_id = ? ORDER BY e.event_date DESC, e.created_at DESC`,
+      [req.params.id]
+    );
+    const tasks = await dbQuery('SELECT * FROM case_tasks WHERE case_id = ? ORDER BY status ASC, due_date ASC', [req.params.id]);
+    const documents = await dbQuery('SELECT id, original_name, doc_type, ocr_confidence, created_at FROM documents WHERE case_id = ?', [req.params.id]);
+    const drafts = await dbQuery('SELECT id, title, draft_type, status, updated_at FROM drafts WHERE case_id = ?', [req.params.id]);
+    const consultations = await dbQuery(
+      `SELECT cr.*, lp.full_name as lawyer_name, lp.verification_status as lawyer_verification_status
+       FROM consultation_requests cr
+       JOIN lawyer_profiles lp ON lp.id = cr.lawyer_profile_id
+       WHERE cr.case_id = ?`,
+      [req.params.id]
+    );
+    const savedResearch = (await dbQuery(
+      'SELECT id, question, jurisdiction, answer_json, citations_json, created_at FROM saved_research WHERE case_id = ? AND user_id = ? ORDER BY created_at DESC',
+      [req.params.id, req.user!.id]
+    )) as Array<Record<string, unknown>>;
 
     res.json({
       caseItem: {
@@ -1983,7 +2005,7 @@ async function sendBrevoOtpEmail(
         description: c.description,
         jurisdiction: c.jurisdiction,
         location: c.location,
-        parties: JSON.parse(String(c.parties_json || '[]')),
+        parties: typeof c.parties_json === 'string' ? JSON.parse(c.parties_json || '[]') : (c.parties_json || []),
         status: c.status,
         aiSummary: c.ai_summary,
         userConfirmedSummary: c.user_confirmed_summary,
@@ -2000,55 +2022,55 @@ async function sendBrevoOtpEmail(
         id: sr.id,
         question: sr.question,
         jurisdiction: sr.jurisdiction,
-        answer: JSON.parse(String(sr.answer_json)),
-        citations: JSON.parse(String(sr.citations_json || '[]')),
+        answer: typeof sr.answer_json === 'string' ? JSON.parse(sr.answer_json) : sr.answer_json,
+        citations: typeof sr.citations_json === 'string' ? JSON.parse(sr.citations_json || '[]') : (sr.citations_json || []),
         createdAt: sr.created_at,
       })),
     });
   });
 
-  app.patch('/api/cases/:id', authMiddleware, (req: AuthRequest, res) => {
-    const c = db.prepare('SELECT * FROM cases WHERE id = ? AND user_id = ?').get(req.params.id, req.user!.id) as Record<string, unknown> | undefined;
+  app.patch('/api/cases/:id', authMiddleware, async (req: AuthRequest, res) => {
+    const c = (await dbQueryOne('SELECT * FROM cases WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id])) as Record<string, unknown> | undefined;
     if (!c) {
       res.status(404).json({ error: 'Case not found.' });
       return;
     }
     const { status, userConfirmedSummary, description } = req.body ?? {};
     const now = new Date().toISOString();
-    db.prepare('UPDATE cases SET status = ?, user_confirmed_summary = ?, description = ?, updated_at = ? WHERE id = ?').run(
+    await dbRun('UPDATE cases SET status = ?, user_confirmed_summary = ?, description = ?, updated_at = ? WHERE id = ?', [
       status ? String(status) : String(c.status),
       userConfirmedSummary !== undefined ? String(userConfirmedSummary) : String(c.user_confirmed_summary),
       description !== undefined ? String(description) : String(c.description),
       now,
-      req.params.id
-    );
+      req.params.id,
+    ]);
     if (status && status !== c.status) {
-      db.prepare('INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      await dbRun('INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [
         newId('evt'),
         req.params.id,
         'status_updated',
         `Status changed to ${status}`,
         '',
         now.slice(0, 10),
-        now
-      );
+        now,
+      ]);
     }
     res.json({ ok: true });
   });
 
-  app.delete('/api/cases/:id', authMiddleware, (req: AuthRequest, res) => {
-    const c = db.prepare('SELECT id, title FROM cases WHERE id = ? AND user_id = ?').get(req.params.id, req.user!.id) as { id: string; title: string } | undefined;
+  app.delete('/api/cases/:id', authMiddleware, async (req: AuthRequest, res) => {
+    const c = (await dbQueryOne('SELECT id, title FROM cases WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id])) as { id: string; title: string } | undefined;
     if (!c) {
       res.status(404).json({ error: 'Case not found.' });
       return;
     }
-    db.prepare('DELETE FROM cases WHERE id = ? AND user_id = ?').run(req.params.id, req.user!.id);
+    await dbRun('DELETE FROM cases WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id]);
     logAudit(req.user!.id, req.user!.role, 'case_deleted', 'case', req.params.id, c.title);
     res.json({ ok: true });
   });
 
-  app.post('/api/cases/:id/events', authMiddleware, (req: AuthRequest, res) => {
-    const c = db.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').get(req.params.id, req.user!.id);
+  app.post('/api/cases/:id/events', authMiddleware, async (req: AuthRequest, res) => {
+    const c = await dbQueryOne('SELECT id FROM cases WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id]);
     if (!c) {
       res.status(404).json({ error: 'Case not found.' });
       return;
@@ -2056,7 +2078,7 @@ async function sendBrevoOtpEmail(
     const { title, details, eventDate, eventType, documentId, evidenceRef } = req.body ?? {};
     let validDocId: string | null = null;
     if (documentId) {
-      const ownedDoc = db.prepare('SELECT id FROM documents WHERE id = ? AND user_id = ?').get(String(documentId), req.user!.id);
+      const ownedDoc = await dbQueryOne('SELECT id FROM documents WHERE id = ? AND user_id = ?', [String(documentId), req.user!.id]);
       if (!ownedDoc) {
         res.status(403).json({ error: 'Referenced document does not belong to your account.' });
         return;
@@ -2064,56 +2086,57 @@ async function sendBrevoOtpEmail(
       validDocId = String(documentId);
     }
     const now = new Date().toISOString();
-    db.prepare(
-      'INSERT INTO case_events (id, case_id, event_type, title, details, event_date, document_id, evidence_ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(
-      newId('evt'),
-      req.params.id,
-      String(eventType || 'evidence_note'),
-      String(title || 'Evidence / Timeline entry'),
-      String(details || ''),
-      String(eventDate || now.slice(0, 10)),
-      validDocId,
-      String(evidenceRef || ''),
-      now
+    await dbRun(
+      'INSERT INTO case_events (id, case_id, event_type, title, details, event_date, document_id, evidence_ref, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        newId('evt'),
+        req.params.id,
+        String(eventType || 'evidence_note'),
+        String(title || 'Evidence / Timeline entry'),
+        String(details || ''),
+        String(eventDate || now.slice(0, 10)),
+        validDocId,
+        String(evidenceRef || ''),
+        now,
+      ]
     );
     res.status(201).json({ ok: true });
   });
 
-  app.post('/api/cases/:id/link-document', authMiddleware, (req: AuthRequest, res) => {
-    const c = db.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').get(req.params.id, req.user!.id);
+  app.post('/api/cases/:id/link-document', authMiddleware, async (req: AuthRequest, res) => {
+    const c = await dbQueryOne('SELECT id FROM cases WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id]);
     if (!c) {
       res.status(404).json({ error: 'Case not found.' });
       return;
     }
     const { documentId } = req.body ?? {};
-    const d = db.prepare('SELECT id, original_name FROM documents WHERE id = ? AND user_id = ?').get(String(documentId || ''), req.user!.id) as { id: string; original_name: string } | undefined;
+    const d = (await dbQueryOne('SELECT id, original_name FROM documents WHERE id = ? AND user_id = ?', [String(documentId || ''), req.user!.id])) as { id: string; original_name: string } | undefined;
     if (!d) {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
     const now = new Date().toISOString();
-    db.prepare('UPDATE documents SET case_id = ? WHERE id = ?').run(req.params.id, d.id);
+    await dbRun('UPDATE documents SET case_id = ? WHERE id = ?', [req.params.id, d.id]);
     logDocumentIntegrityEvent({
       documentId: d.id,
       actorUserId: req.user!.id,
       eventType: 'linked_to_case',
       result: 'linked',
     });
-    db.prepare('INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    await dbRun('INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [
       newId('evt'),
       req.params.id,
       'document_linked',
       `Linked ${d.original_name}`,
       'Attached document from private library.',
       now.slice(0, 10),
-      now
-    );
+      now,
+    ]);
     res.json({ ok: true });
   });
 
-  app.post('/api/cases/:id/tasks', authMiddleware, (req: AuthRequest, res) => {
-    const c = db.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').get(req.params.id, req.user!.id);
+  app.post('/api/cases/:id/tasks', authMiddleware, async (req: AuthRequest, res) => {
+    const c = await dbQueryOne('SELECT id FROM cases WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id]);
     if (!c) {
       res.status(404).json({ error: 'Case not found.' });
       return;
@@ -2124,20 +2147,21 @@ async function sendBrevoOtpEmail(
       return;
     }
     const id = newId('tsk');
-    db.prepare(
-      'INSERT INTO case_tasks (id, case_id, user_id, title, due_date, priority, status, source_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(id, req.params.id, req.user!.id, String(title).trim(), dueDate || null, priority || 'medium', 'pending', 'manual', new Date().toISOString());
+    await dbRun(
+      'INSERT INTO case_tasks (id, case_id, user_id, title, due_date, priority, status, source_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [id, req.params.id, req.user!.id, String(title).trim(), dueDate || null, priority || 'medium', 'pending', 'manual', new Date().toISOString()]
+    );
     res.status(201).json({ id });
   });
 
-  app.patch('/api/tasks/:taskId', authMiddleware, (req: AuthRequest, res) => {
+  app.patch('/api/tasks/:taskId', authMiddleware, async (req: AuthRequest, res) => {
     const { status } = req.body ?? {};
-    const t = db.prepare('SELECT id FROM case_tasks WHERE id = ? AND user_id = ?').get(req.params.taskId, req.user!.id);
+    const t = await dbQueryOne('SELECT id FROM case_tasks WHERE id = ? AND user_id = ?', [req.params.taskId, req.user!.id]);
     if (!t) {
       res.status(404).json({ error: 'Task not found.' });
       return;
     }
-    db.prepare('UPDATE case_tasks SET status = ? WHERE id = ?').run(status === 'completed' ? 'completed' : 'pending', req.params.taskId);
+    await dbRun('UPDATE case_tasks SET status = ? WHERE id = ?', [status === 'completed' ? 'completed' : 'pending', req.params.taskId]);
     res.json({ ok: true });
   });
 
@@ -2308,10 +2332,8 @@ async function sendBrevoOtpEmail(
   });
 
   // --- REMINDERS ---
-  app.get('/api/reminders', authMiddleware, (req: AuthRequest, res) => {
-    const rows = db
-      .prepare('SELECT * FROM reminders WHERE user_id = ? ORDER BY due_date ASC')
-      .all(req.user!.id) as Array<Record<string, unknown>>;
+  app.get('/api/reminders', authMiddleware, async (req: AuthRequest, res) => {
+    const rows = (await dbQuery('SELECT * FROM reminders WHERE user_id = ? ORDER BY due_date ASC', [req.user!.id])) as Array<Record<string, unknown>>;
     res.json({
       reminders: rows.map((r) => ({
         id: r.id,
@@ -2333,7 +2355,7 @@ async function sendBrevoOtpEmail(
     });
   });
 
-  app.post('/api/reminders', authMiddleware, (req: AuthRequest, res) => {
+  app.post('/api/reminders', authMiddleware, async (req: AuthRequest, res) => {
     const { title, dueDate, dateType, caseId, documentId, sourceLabel, sourcePage, confidence, userConfirmed } = req.body ?? {};
     if (!title || !dueDate) {
       res.status(400).json({ error: 'Title and due date are required.' });
@@ -2343,52 +2365,53 @@ async function sendBrevoOtpEmail(
       res.status(400).json({ error: 'Dates must be explicitly confirmed by the user before scheduling a reminder.' });
       return;
     }
-    if (caseId && !db.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').get(String(caseId), req.user!.id)) {
+    if (caseId && !(await dbQueryOne('SELECT id FROM cases WHERE id = ? AND user_id = ?', [String(caseId), req.user!.id]))) {
       res.status(403).json({ error: 'Selected case does not belong to your account.' });
       return;
     }
-    if (documentId && !db.prepare('SELECT id FROM documents WHERE id = ? AND user_id = ?').get(String(documentId), req.user!.id)) {
+    if (documentId && !(await dbQueryOne('SELECT id FROM documents WHERE id = ? AND user_id = ?', [String(documentId), req.user!.id]))) {
       res.status(403).json({ error: 'Selected document does not belong to your account.' });
       return;
     }
     const id = newId('rem');
-    db.prepare(
+    await dbRun(
       `INSERT INTO reminders (
         id, user_id, case_id, document_id, title, due_date, date_type, source_label,
         source_page, confidence, user_confirmed, legally_verified, status, is_demo, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 'upcoming', ?, ?)`
-    ).run(
-      id,
-      req.user!.id,
-      caseId || null,
-      documentId || null,
-      String(title).trim(),
-      String(dueDate),
-      String(dateType || 'User-created reminder'),
-      String(sourceLabel || 'User confirmed'),
-      sourcePage || null,
-      String(confidence || 'high'),
-      req.user!.is_demo,
-      new Date().toISOString()
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 'upcoming', ?, ?)`,
+      [
+        id,
+        req.user!.id,
+        caseId || null,
+        documentId || null,
+        String(title).trim(),
+        String(dueDate),
+        String(dateType || 'User-created reminder'),
+        String(sourceLabel || 'User confirmed'),
+        sourcePage || null,
+        String(confidence || 'high'),
+        req.user!.is_demo,
+        new Date().toISOString(),
+      ]
     );
     res.status(201).json({ id });
   });
 
-  app.patch('/api/reminders/:id', authMiddleware, (req: AuthRequest, res) => {
-    const r = db.prepare('SELECT id FROM reminders WHERE id = ? AND user_id = ?').get(req.params.id, req.user!.id);
+  app.patch('/api/reminders/:id', authMiddleware, async (req: AuthRequest, res) => {
+    const r = await dbQueryOne('SELECT id FROM reminders WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id]);
     if (!r) {
       res.status(404).json({ error: 'Reminder not found.' });
       return;
     }
     const { dueDate, userConfirmed, status, title } = req.body ?? {};
-    const current = db.prepare('SELECT * FROM reminders WHERE id = ?').get(req.params.id) as Record<string, unknown>;
-    db.prepare('UPDATE reminders SET title = ?, due_date = ?, user_confirmed = ?, status = ? WHERE id = ?').run(
+    const current = (await dbQueryOne('SELECT * FROM reminders WHERE id = ?', [req.params.id])) as Record<string, unknown>;
+    await dbRun('UPDATE reminders SET title = ?, due_date = ?, user_confirmed = ?, status = ? WHERE id = ?', [
       title !== undefined ? String(title) : String(current.title),
       dueDate !== undefined ? String(dueDate) : String(current.due_date),
       userConfirmed !== undefined ? (userConfirmed ? 1 : 0) : Number(current.user_confirmed),
       status !== undefined ? String(status) : String(current.status),
-      req.params.id
-    );
+      req.params.id,
+    ]);
     res.json({ ok: true });
   });
 
