@@ -824,12 +824,12 @@ export async function transcribeVoiceAudio(params: {
   mimeType: string;
   languageHint?: string;
 }) {
-  const ai = getAiClient();
+  const ai = getAiClient('v1beta');
   const cleanMime = (params.mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
 
   const response = await withRetry(() =>
     ai.models.generateContent({
-      model: 'gemini-3.5-transcribe',
+      model: 'gemini-2.5-flash',
       contents: {
         parts: [
           {
@@ -839,7 +839,7 @@ export async function transcribeVoiceAudio(params: {
             },
           },
           {
-            text: `Transcribe this Pakistani citizen voice recording accurately. Support Urdu, English, and Urdu-English code-switching. Language hint: ${params.languageHint || 'Urdu / English / Roman Urdu'}. Return exact spoken words only.`,
+            text: `Transcribe this audio recording accurately. Support Urdu, Roman Urdu, and English audio (including Urdu-English code-switching). Language hint: ${params.languageHint || 'Urdu / English / Roman Urdu'}. Return exact spoken words only without extra commentary, introductory phrases, quotation marks, or formatting.`,
           },
         ],
       },
