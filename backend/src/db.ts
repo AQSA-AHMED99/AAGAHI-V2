@@ -55,18 +55,6 @@ if (!fs.existsSync(UPLOAD_ROOT)) {
 
 export const db = new DatabaseSync(DB_PATH);
 
-if (!isPostgres) {
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS schema_migrations (
-      version INTEGER PRIMARY KEY,
-      migration_name TEXT NOT NULL,
-      applied_at TEXT NOT NULL
-    )
-  `);
-}
-
 export function toPgSql(sql: string): string {
   let paramIndex = 1;
   return sql.replace(/\?/g, () => `$${paramIndex++}`);
@@ -105,9 +93,9 @@ export async function dbExec(sql: string): Promise<void> {
   db.exec(sql);
 }
 
-export async function initSchema(): Promise<void> {
-  if (isPostgres && pool) {
-    await pool.query(`
+async function initPostgresSchema(): Promise<void> {
+  if (!pool) return;
+  await pool.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         version INTEGER PRIMARY KEY,
         migration_name TEXT NOT NULL,
@@ -468,9 +456,18 @@ export async function initSchema(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
       CREATE INDEX IF NOT EXISTS idx_document_integrity_events_doc ON document_integrity_events(document_id, created_at);
     `);
-    return;
-  }
+}
 
+function initSqliteSchema(): void {
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      migration_name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  `);
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
@@ -844,6 +841,13 @@ export async function initSchema(): Promise<void> {
     db.prepare(
       'INSERT INTO schema_migrations (version, migration_name, applied_at) VALUES (?, ?, ?)'
     ).run(1, 'document-evidence-sha256-v1', new Date().toISOString());
+  }
+}
+
+export async function initSchema(): Promise<void> {
+  initSqliteSchema();
+  if (isPostgres && pool) {
+    await initPostgresSchema();
   }
 }
 

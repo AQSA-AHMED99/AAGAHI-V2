@@ -142,8 +142,8 @@ const EVAL_CASES: EvalCase[] = [
 
 async function runEvaluation() {
   const isLive = process.argv.includes('--live') && Boolean(process.env.GEMINI_API_KEY?.trim());
-  initSchema();
-  seedKnowledgeBase();
+  await initSchema();
+  await seedKnowledgeBase();
 
   let recallHits = 0;
   let inScopeTotal = 0;

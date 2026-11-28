@@ -1,12 +1,121 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, hashPassword, UPLOAD_ROOT } from './db.ts';
+import { db, hashPassword, UPLOAD_ROOT, isPostgres, pool } from './db.ts';
 import { PAKISTAN_LEGAL_CORPUS, GOVERNMENT_SERVICES_SEED } from './corpus.ts';
 import { rebuildAllLegalChunks } from './rag.ts';
 
 const NOW = new Date().toISOString();
 
-export function seedKnowledgeBase() {
+export async function seedKnowledgeBase() {
+  if (isPostgres && pool) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const upsertSourcePg = `
+        INSERT INTO legal_sources (
+          id, title, issuing_authority, official_url, jurisdiction, province, source_type, topic, category,
+          publication_date, effective_date, amendment_status, last_checked_date,
+          review_status, summary, key_provisions, document_content, source_provenance, version, active
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, 1)
+        ON CONFLICT(id) DO UPDATE SET
+          title = EXCLUDED.title,
+          issuing_authority = EXCLUDED.issuing_authority,
+          official_url = EXCLUDED.official_url,
+          jurisdiction = EXCLUDED.jurisdiction,
+          province = EXCLUDED.province,
+          source_type = EXCLUDED.source_type,
+          topic = EXCLUDED.topic,
+          category = EXCLUDED.category,
+          publication_date = EXCLUDED.publication_date,
+          effective_date = EXCLUDED.effective_date,
+          amendment_status = EXCLUDED.amendment_status,
+          summary = EXCLUDED.summary,
+          key_provisions = EXCLUDED.key_provisions,
+          document_content = EXCLUDED.document_content,
+          source_provenance = EXCLUDED.source_provenance,
+          version = EXCLUDED.version
+      `;
+
+      for (const s of PAKISTAN_LEGAL_CORPUS) {
+        await client.query(upsertSourcePg, [
+          s.id,
+          s.title,
+          s.issuingAuthority,
+          s.officialUrl,
+          s.jurisdiction,
+          s.province,
+          s.sourceType,
+          s.topic,
+          s.category,
+          s.publicationDate,
+          s.effectiveDate,
+          s.amendmentStatus,
+          s.lastCheckedDate,
+          s.reviewStatus,
+          s.summary,
+          s.keyProvisions,
+          s.documentContent,
+          s.sourceProvenance,
+          s.version,
+        ]);
+      }
+
+      await client.query("DELETE FROM legal_sources WHERE id = 'src_ict_rent_1991'");
+
+      const upsertServicePg = `
+        INSERT INTO government_services (
+          id, title, title_ur, category, jurisdiction, district, authority, official_url, contact_info,
+          eligibility, requirements_json, steps_json, fees, timeline, last_checked_date, source_status, active
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1)
+        ON CONFLICT(id) DO UPDATE SET
+          title = EXCLUDED.title,
+          title_ur = EXCLUDED.title_ur,
+          category = EXCLUDED.category,
+          jurisdiction = EXCLUDED.jurisdiction,
+          district = EXCLUDED.district,
+          authority = EXCLUDED.authority,
+          official_url = EXCLUDED.official_url,
+          contact_info = EXCLUDED.contact_info,
+          eligibility = EXCLUDED.eligibility,
+          requirements_json = EXCLUDED.requirements_json,
+          steps_json = EXCLUDED.steps_json,
+          fees = EXCLUDED.fees,
+          timeline = EXCLUDED.timeline,
+          source_status = EXCLUDED.source_status
+      `;
+
+      for (const srv of GOVERNMENT_SERVICES_SEED) {
+        await client.query(upsertServicePg, [
+          srv.id,
+          srv.title,
+          srv.titleUr,
+          srv.category,
+          srv.jurisdiction,
+          srv.district,
+          srv.authority,
+          srv.officialUrl,
+          srv.contactInfo,
+          srv.eligibility,
+          JSON.stringify(srv.requirements),
+          JSON.stringify(srv.steps),
+          srv.fees,
+          srv.timeline,
+          srv.lastCheckedDate,
+          srv.sourceStatus,
+        ]);
+      }
+
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      console.error('PostgreSQL seedKnowledgeBase error:', err);
+      throw err;
+    } finally {
+      client.release();
+    }
+    return;
+  }
+
   const upsertSource = db.prepare(`
     INSERT INTO legal_sources (
       id, title, issuing_authority, official_url, jurisdiction, province, source_type, topic, category,
@@ -106,6 +215,9 @@ export function seedKnowledgeBase() {
 }
 
 export function seedDemoData(forceReset = false) {
+  if (isPostgres) {
+    return;
+  }
   const demoUserIds = ['demo_citizen_1', 'demo_lawyer_1', 'demo_lawyer_2', 'demo_admin_1'];
   const placeholders = demoUserIds.map(() => '?').join(',');
 

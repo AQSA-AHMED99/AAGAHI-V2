@@ -263,11 +263,9 @@ const locationRateLimiter = createRateLimiter('location', 5, 15 * 60 * 1000);
 
 async function startServer() {
   await initSchema();
+  await seedKnowledgeBase();
   if (!isPostgres) {
-    seedKnowledgeBase();
     seedDemoData(false);
-  } else {
-    seedKnowledgeBase();
   }
   await dbRun('DELETE FROM sessions WHERE expires_at < ?', [new Date().toISOString()]);
 
