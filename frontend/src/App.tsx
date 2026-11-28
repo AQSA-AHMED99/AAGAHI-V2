@@ -79,6 +79,9 @@ export default function App() {
   const [authBarNo, setAuthBarNo] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authOtpStep, setAuthOtpStep] = useState(false);
+  const [authOtpCode, setAuthOtpCode] = useState('');
+  const [devOtpNotice, setDevOtpNotice] = useState<string | null>(null);
 
   const mainScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -173,6 +176,9 @@ export default function App() {
     setAuthPassword('');
     setAuthName('');
     setAuthError(null);
+    setAuthOtpStep(false);
+    setAuthOtpCode('');
+    setDevOtpNotice(null);
     setAuthMode('login');
     navigate('dashboard');
   };
@@ -181,6 +187,7 @@ export default function App() {
     event.preventDefault();
     setAuthLoading(true);
     setAuthError(null);
+    setDevOtpNotice(null);
     try {
       if (authMode === 'login') {
         const res = await apiFetch<{ token: string; user: UserAccount }>('/api/auth/login', {
@@ -188,8 +195,8 @@ export default function App() {
           body: JSON.stringify({ email: authEmail, password: authPassword }),
         });
         handleAuthSuccess(res.token, res.user);
-      } else {
-        const res = await apiFetch<{ token: string; user: UserAccount }>('/api/auth/register', {
+      } else if (!authOtpStep) {
+        const res = await apiFetch<{ ok: boolean; message: string; devOtp?: string }>('/api/auth/request-otp', {
           method: 'POST',
           body: JSON.stringify({
             email: authEmail,
@@ -202,10 +209,49 @@ export default function App() {
             barCouncilNo: authBarNo,
           }),
         });
+        setAuthOtpStep(true);
+        if (res.devOtp) {
+          setDevOtpNotice(`Dev Mode: Verification OTP is ${res.devOtp}`);
+        }
+      } else {
+        const res = await apiFetch<{ token: string; user: UserAccount }>('/api/auth/verify-otp', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: authEmail,
+            otpCode: authOtpCode.trim(),
+          }),
+        });
         handleAuthSuccess(res.token, res.user);
       }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to continue.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; message: string; devOtp?: string }>('/api/auth/request-otp', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: authEmail,
+          name: authName,
+          password: authPassword,
+          role: authRole,
+          province: authProvince,
+          city: authCity,
+          preferredLanguage: language,
+          barCouncilNo: authBarNo,
+        }),
+      });
+      if (res.devOtp) {
+        setDevOtpNotice(`Dev Mode: New verification OTP is ${res.devOtp}`);
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to resend OTP.');
     } finally {
       setAuthLoading(false);
     }
@@ -274,6 +320,9 @@ export default function App() {
                   onClick={() => {
                     setAuthMode(mode);
                     setAuthError(null);
+                    setAuthOtpStep(false);
+                    setAuthOtpCode('');
+                    setDevOtpNotice(null);
                   }}
                   className={`flex-1 rounded-lg px-4 py-2.5 text-sm font-semibold transition-colors ${
                     authMode === mode ? 'bg-white text-[#075B43] shadow-sm' : 'text-[#52645C]'
@@ -295,7 +344,7 @@ export default function App() {
               </p>
             </div>
 
-            {authMode === 'register' && (
+            {authMode === 'register' && !authOtpStep && (
               <div className="mb-5 grid grid-cols-2 gap-3">
                 <button
                   type="button"
@@ -326,7 +375,83 @@ export default function App() {
               </div>
             )}
 
-            <form onSubmit={handleAuthSubmit} className="space-y-4">
+            {authMode === 'register' && authOtpStep ? (
+              <form onSubmit={handleAuthSubmit} className="space-y-4">
+                <div className="rounded-xl border border-[#D4DDD8] bg-[#F6F8F7] p-4 text-center">
+                  <p className="text-xs text-[#68766F]">
+                    We sent a 6-digit verification code to:
+                  </p>
+                  <p className="font-semibold text-sm text-[#075B43] mt-0.5">
+                    {authEmail}
+                  </p>
+                </div>
+
+                <label className="block">
+                  <span className="mb-2 block text-xs font-semibold text-[#17231F] text-center">
+                    Enter Verification Code
+                  </span>
+                  <input
+                    required
+                    autoFocus
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    value={authOtpCode}
+                    onChange={(event) => setAuthOtpCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                    className="w-full text-center text-2xl tracking-[0.4em] font-mono rounded-lg border border-[#CBD7D1] py-3.5 focus:border-[#075B43] focus:ring-2 focus:ring-[#075B43]/10 outline-none"
+                    placeholder="••••••"
+                  />
+                  <span className="mt-1.5 block text-center text-[11px] text-[#68766F]">
+                    Check your email inbox or spam folder. Code expires in 10 minutes.
+                  </span>
+                </label>
+
+                {devOtpNotice && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 text-center">
+                    {devOtpNotice}
+                  </div>
+                )}
+
+                {authError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700" role="alert">
+                    {authError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={authLoading || authOtpCode.length < 6}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#075B43] px-4 py-3 text-sm font-semibold text-white hover:bg-[#0B7A55] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {authLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+                  Verify &amp; Complete Registration
+                </button>
+
+                <div className="flex items-center justify-between text-xs text-[#52645C] pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthOtpStep(false);
+                      setAuthOtpCode('');
+                      setAuthError(null);
+                    }}
+                    className="hover:text-[#075B43] underline"
+                  >
+                    ← Edit Details
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResendOtp}
+                    disabled={authLoading}
+                    className="font-semibold text-[#075B43] hover:underline disabled:opacity-50"
+                  >
+                    Resend Code
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <form onSubmit={handleAuthSubmit} className="space-y-4">
               {authMode === 'register' && (
                 <label className="block">
                   <span className="mb-1.5 block text-xs font-semibold text-[#17231F]">Full name</span>
@@ -422,6 +547,7 @@ export default function App() {
                 {authMode === 'login' ? 'Sign in securely' : `Register as ${authRole}`}
               </button>
             </form>
+            )}
 
             <div className="my-5 flex items-center gap-3">
               <span className="h-px flex-1 bg-[#E1E7E4]" />

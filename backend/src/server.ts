@@ -469,6 +469,218 @@ async function startServer() {
     res.status(201).json({ token, user: formatUser(user) });
   });
 
+async function sendBrevoOtpEmail(
+  recipientEmail: string,
+  recipientName: string,
+  otpCode: string
+): Promise<{ sent: boolean; devMode?: boolean }> {
+  const apiKey = process.env.BREVO_API_KEY?.trim();
+  const senderEmail = process.env.BREVO_SENDER_EMAIL?.trim();
+  const senderName = process.env.BREVO_SENDER_NAME?.trim() || 'AAGAHI Verification';
+
+  if (!apiKey || !senderEmail) {
+    console.log(`[AUTH OTP DEV MODE] Brevo credentials not set. Verification OTP for ${recipientEmail}: ${otpCode}`);
+    return { sent: false, devMode: true };
+  }
+
+  const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      'api-key': apiKey,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      sender: { name: senderName, email: senderEmail },
+      to: [{ email: recipientEmail, name: recipientName || recipientEmail }],
+      subject: `AAGAHI Verification Code: ${otpCode}`,
+      htmlContent: `
+        <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #D4DDD8; border-radius: 12px; background-color: #ffffff;">
+          <h2 style="color: #075B43; margin-top: 0; font-size: 22px;">AAGAHI Account Verification</h2>
+          <p style="color: #17231F; font-size: 14px; line-height: 1.6;">Hello <strong>${recipientName || 'Citizen'}</strong>,</p>
+          <p style="color: #17231F; font-size: 14px; line-height: 1.6;">Your 6-digit one-time verification code to complete your registration is:</p>
+          <div style="margin: 24px 0; text-align: center;">
+            <span style="display: inline-block; font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #075B43; background: #EAF5EF; padding: 12px 28px; border-radius: 8px; border: 1px dashed #075B43;">${otpCode}</span>
+          </div>
+          <p style="color: #68766F; font-size: 13px; line-height: 1.5;">This verification code expires in <strong>10 minutes</strong>. Do not share this code with anyone.</p>
+          <hr style="border: none; border-top: 1px solid #E1E7E4; margin: 20px 0;" />
+          <p style="color: #8C9993; font-size: 11px; margin: 0;">AAGAHI — Citizen Legal &amp; Government Assistance Platform for Pakistan</p>
+        </div>
+      `,
+      textContent: `Your AAGAHI verification code is: ${otpCode}\nValid for 10 minutes. If you did not request this code, please ignore this email.`,
+    }),
+  });
+
+  if (!response.ok) {
+    const errorBody = await response.text();
+    console.error('Brevo API email dispatch error:', response.status, errorBody);
+    throw new Error(`Failed to send verification email via Brevo (${response.status}). Please check Brevo configuration.`);
+  }
+
+  return { sent: true };
+}
+
+  app.post('/api/auth/request-otp', authRateLimiter, async (req, res) => {
+    const { email, name, password, role, province, city, preferredLanguage, barCouncilNo, practiceAreas } = req.body ?? {};
+    if (!email || !name || !password || String(password).length < 6) {
+      res.status(400).json({ error: 'Name, email, and password (at least 6 characters) are required.' });
+      return;
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(cleanEmail)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
+    if (existing) {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
+
+    const cleanRole = role === 'lawyer' ? 'lawyer' : 'citizen';
+    const otpCode = Math.floor(100000 + crypto.randomInt(900000)).toString();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const now = new Date().toISOString();
+
+    const payload = {
+      email: cleanEmail,
+      name: String(name).trim(),
+      password: String(password),
+      role: cleanRole,
+      province: String(province || '').trim().slice(0, 80),
+      city: String(city || '').trim().slice(0, 80),
+      preferredLanguage: preferredLanguage === 'ur' || preferredLanguage === 'roman' ? preferredLanguage : 'en',
+      barCouncilNo: barCouncilNo ? String(barCouncilNo).trim() : '',
+      practiceAreas: Array.isArray(practiceAreas) && practiceAreas.length ? practiceAreas : ['Civil Matters'],
+    };
+
+    db.prepare(`
+      INSERT INTO email_otps (email, otp_code, expires_at, payload_json, created_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(email) DO UPDATE SET
+        otp_code = excluded.otp_code,
+        expires_at = excluded.expires_at,
+        payload_json = excluded.payload_json,
+        created_at = excluded.created_at
+    `).run(cleanEmail, otpCode, expiresAt, JSON.stringify(payload), now);
+
+    try {
+      const emailResult = await sendBrevoOtpEmail(cleanEmail, payload.name, otpCode);
+      res.json({
+        ok: true,
+        message: 'A 6-digit verification code has been sent to your email.',
+        expiresAt,
+        ...(emailResult.devMode ? { devOtp: otpCode } : {}),
+      });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to send verification email via Brevo.' });
+    }
+  });
+
+  app.post('/api/auth/verify-otp', authRateLimiter, (req, res) => {
+    const { email, otpCode } = req.body ?? {};
+    if (!email || !otpCode) {
+      res.status(400).json({ error: 'Email and 6-digit verification code are required.' });
+      return;
+    }
+
+    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanOtp = String(otpCode).trim();
+
+    const otpRow = db.prepare('SELECT * FROM email_otps WHERE email = ?').get(cleanEmail) as {
+      email: string;
+      otp_code: string;
+      expires_at: string;
+      payload_json: string;
+    } | undefined;
+
+    if (!otpRow || otpRow.otp_code !== cleanOtp) {
+      res.status(400).json({ error: 'Invalid verification code. Please check your email and try again.' });
+      return;
+    }
+
+    if (new Date(otpRow.expires_at).getTime() < Date.now()) {
+      res.status(400).json({ error: 'Verification code has expired. Please request a new code.' });
+      return;
+    }
+
+    const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(cleanEmail);
+    if (existing) {
+      db.prepare('DELETE FROM email_otps WHERE email = ?').run(cleanEmail);
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
+
+    let payload: {
+      name: string;
+      password: string;
+      role: 'citizen' | 'lawyer';
+      province: string;
+      city: string;
+      preferredLanguage: string;
+      barCouncilNo?: string;
+      practiceAreas?: string[];
+    };
+
+    try {
+      payload = JSON.parse(otpRow.payload_json);
+    } catch {
+      res.status(400).json({ error: 'Corrupt registration data. Please restart registration.' });
+      return;
+    }
+
+    const id = newId('usr');
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `INSERT INTO users (id, email, name, password_hash, role, preferred_language, province, city, is_demo, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+    ).run(
+      id,
+      cleanEmail,
+      payload.name,
+      hashPassword(payload.password),
+      payload.role,
+      payload.preferredLanguage,
+      payload.province,
+      payload.city,
+      now
+    );
+
+    if (payload.role === 'lawyer') {
+      const hasBarNo = Boolean(payload.barCouncilNo && payload.barCouncilNo.length > 2);
+      db.prepare(
+        `INSERT INTO lawyer_profiles (
+          id, user_id, full_name, bar_council_no, province, city, practice_areas_json,
+          languages_json, consultation_mode, experience_years, verification_status, bio, is_demo
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+      ).run(
+        newId('lp'),
+        id,
+        payload.name,
+        payload.barCouncilNo || '',
+        payload.province,
+        payload.city,
+        JSON.stringify(payload.practiceAreas || ['Civil Matters']),
+        JSON.stringify(['Urdu', 'English']),
+        'Online & In-Person',
+        null,
+        hasBarNo ? 'pending' : 'incomplete',
+        ''
+      );
+    }
+
+    db.prepare('DELETE FROM email_otps WHERE email = ?').run(cleanEmail);
+
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as unknown as AuthUser;
+    const token = createSession(id);
+    logAudit(id, payload.role, 'user_registered', 'user', id, `Registered with verified email: ${cleanEmail}`);
+    res.status(201).json({ token, user: formatUser(user) });
+  });
+
   app.post('/api/auth/register', authRateLimiter, (req, res) => {
     const { email, name, password, role, province, city, preferredLanguage, barCouncilNo, practiceAreas } = req.body ?? {};
     if (!email || !name || !password || String(password).length < 6) {

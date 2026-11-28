@@ -746,6 +746,10 @@ export function SettingsAndAuthView({
   const [adminStatus, setAdminStatus] = useState<{ adminClaimed: boolean; envPasscodeConfigured: boolean } | null>(null);
   const [authErr, setAuthErr] = useState<string | null>(null);
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [regOtpStep, setRegOtpStep] = useState(false);
+  const [regOtpCode, setRegOtpCode] = useState('');
+  const [regDevOtpNotice, setRegDevOtpNotice] = useState<string | null>(null);
+  const [regOtpLoading, setRegOtpLoading] = useState(false);
 
   useEffect(() => {
     setName(user.name);
@@ -805,6 +809,7 @@ export function SettingsAndAuthView({
   const handleFunctionalAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthErr(null);
+    setRegDevOtpNotice(null);
     try {
       if (authTab === 'login') {
         const res = await apiFetch<{ token: string; user: UserAccount }>('/api/auth/login', {
@@ -813,20 +818,33 @@ export function SettingsAndAuthView({
         });
         onAuthSuccess(res.token, res.user);
       } else if (authTab === 'register') {
-        const res = await apiFetch<{ token: string; user: UserAccount }>('/api/auth/register', {
-          method: 'POST',
-          body: JSON.stringify({
-            email,
-            name: regName,
-            password,
-            role: regRole,
-            province,
-            city,
-            preferredLanguage: language,
-            barCouncilNo: barNo,
-          }),
-        });
-        onAuthSuccess(res.token, res.user);
+        if (!regOtpStep) {
+          setRegOtpLoading(true);
+          const res = await apiFetch<{ ok: boolean; message: string; devOtp?: string }>('/api/auth/request-otp', {
+            method: 'POST',
+            body: JSON.stringify({
+              email,
+              name: regName,
+              password,
+              role: regRole,
+              province,
+              city,
+              preferredLanguage: language,
+              barCouncilNo: barNo,
+            }),
+          });
+          setRegOtpStep(true);
+          if (res.devOtp) {
+            setRegDevOtpNotice(`Dev Mode: Verification OTP is ${res.devOtp}`);
+          }
+        } else {
+          setRegOtpLoading(true);
+          const res = await apiFetch<{ token: string; user: UserAccount }>('/api/auth/verify-otp', {
+            method: 'POST',
+            body: JSON.stringify({ email, otpCode: regOtpCode.trim() }),
+          });
+          onAuthSuccess(res.token, res.user);
+        }
       } else {
         const res = await apiFetch<{ token: string; user: UserAccount }>('/api/auth/claim-admin', {
           method: 'POST',
@@ -841,6 +859,8 @@ export function SettingsAndAuthView({
       }
     } catch (err) {
       setAuthErr(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setRegOtpLoading(false);
     }
   };
 
@@ -1027,6 +1047,9 @@ export function SettingsAndAuthView({
               onClick={() => {
                 setAuthTab(t);
                 setAuthErr(null);
+                setRegOtpStep(false);
+                setRegOtpCode('');
+                setRegDevOtpNotice(null);
               }}
               className={`rounded-md px-3 py-1.5 text-xs font-medium ${
                 authTab === t ? 'bg-white text-[#075B43] shadow-sm' : 'text-[#68766F]'
@@ -1037,7 +1060,52 @@ export function SettingsAndAuthView({
           ))}
         </div>
 
-        <form onSubmit={handleFunctionalAuth} className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl">
+        {authTab === 'register' && regOtpStep ? (
+          <form onSubmit={handleFunctionalAuth} className="space-y-3 max-w-md">
+            <div className="rounded-lg border border-[#D4DDD8] bg-[#F6F8F7] p-3 text-xs text-[#52645C]">
+              We sent a 6-digit verification code to <strong>{email}</strong>. Enter it below to complete registration.
+            </div>
+            <input
+              type="text"
+              required
+              autoFocus
+              inputMode="numeric"
+              pattern="[0-9]{6}"
+              maxLength={6}
+              value={regOtpCode}
+              onChange={(e) => setRegOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="••••••"
+              className="w-full text-center text-xl tracking-[0.3em] font-mono rounded-lg border border-[#D4DDD8] px-3 py-2 text-sm focus:border-[#075B43] outline-none"
+            />
+            {regDevOtpNotice && (
+              <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
+                {regDevOtpNotice}
+              </div>
+            )}
+            {authErr && <div className="text-xs text-red-700">{authErr}</div>}
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={regOtpLoading || regOtpCode.length < 6}
+                className="rounded-lg bg-[#075B43] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0B7A55] disabled:opacity-50"
+              >
+                {regOtpLoading ? 'Verifying...' : 'Verify & Complete'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRegOtpStep(false);
+                  setRegOtpCode('');
+                  setAuthErr(null);
+                }}
+                className="text-xs text-[#52645C] hover:underline px-2 py-1"
+              >
+                Edit Details
+              </button>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={handleFunctionalAuth} className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl">
           {(authTab === 'register' || authTab === 'admin') && (
             <input
               type="text"
@@ -1116,6 +1184,7 @@ export function SettingsAndAuthView({
             </button>
           </div>
         </form>
+        )}
       </section>
     </div>
   );

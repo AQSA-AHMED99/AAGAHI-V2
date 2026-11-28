@@ -375,6 +375,15 @@ export function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_impact_events_demo ON impact_events(is_demo);
     CREATE INDEX IF NOT EXISTS idx_impact_events_name ON impact_events(event_name);
     CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
+
+    CREATE TABLE IF NOT EXISTS email_otps (
+      email TEXT PRIMARY KEY,
+      otp_code TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_email_otps_exp ON email_otps(expires_at);
   `);
 
   const ensureColumn = (table: string, col: string, defSql: string) => {
