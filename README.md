@@ -29,7 +29,7 @@
 
 <br/>
 
-<img src="docs/screenshots/dashboard.jpg" alt="AAGAHI citizen dashboard" width="880" />
+<img src="docs/dashboard.jpg" alt="AAGAHI citizen dashboard" width="880" />
 
 </div>
 
@@ -112,15 +112,15 @@ No account and no API key are needed for the core flow.
 
 <table>
   <tr>
-    <td width="50%"><b>Legal Research</b> — jurisdiction-aware, section-level results<br/><img src="docs/screenshots/legal-research.jpg" alt="Legal research results" /></td>
-    <td width="50%"><b>Document Intelligence</b> — explain, extract, confirm, verify integrity<br/><img src="docs/screenshots/document-intelligence.jpg" alt="Document intelligence" /></td>
+    <td width="50%"><b>Legal Research</b> — jurisdiction-aware, section-level results<br/><img src="docs/legal-research.jpg" alt="Legal research results" /></td>
+    <td width="50%"><b>Document Intelligence</b> — explain, extract, confirm, verify integrity<br/><img src="docs/document-intelligence.jpg" alt="Document intelligence" /></td>
   </tr>
   <tr>
-    <td width="50%"><b>Case Manager</b> — facts, timeline, tasks, drafts, brief PDF<br/><img src="docs/screenshots/case-manager.jpg" alt="Case manager" /></td>
-    <td width="50%"><b>Draft Generator</b> — placeholders, uncertainty list, review checklist<br/><img src="docs/screenshots/draft-generator.jpg" alt="Draft generator" /></td>
+    <td width="50%"><b>Case Manager</b> — facts, timeline, tasks, drafts, brief PDF<br/><img src="docs/case-manager.jpg" alt="Case manager" /></td>
+    <td width="50%"><b>Draft Generator</b> — placeholders, uncertainty list, review checklist<br/><img src="docs/draft-generator.jpg" alt="Draft generator" /></td>
   </tr>
   <tr>
-    <td colspan="2"><b>Government Services Navigator</b> — official portals and missing-document detector<br/><img src="docs/screenshots/government-services.jpg" alt="Government services navigator" /></td>
+    <td colspan="2"><b>Government Services Navigator</b> — official portals and missing-document detector<br/><img src="docs/government-services.jpg" alt="Government services navigator" /></td>
   </tr>
 </table>
 
