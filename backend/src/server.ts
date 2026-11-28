@@ -2414,131 +2414,202 @@ async function sendBrevoOtpEmail(
   });
 
   // --- LAWYERS & CONSULTATIONS ---
-  app.get('/api/lawyers', authMiddleware, (req: AuthRequest, res) => {
-    const isDemo = req.user!.is_demo;
-    const rows = db
-      .prepare('SELECT * FROM lawyer_profiles WHERE is_demo = ? ORDER BY verification_status ASC')
-      .all(isDemo) as Array<Record<string, unknown>>;
-    res.json({
-      lawyers: rows.map((r) => ({
-        id: r.id,
-        userId: r.user_id,
-        fullName: r.full_name,
-        barCouncilNo: r.bar_council_no,
-        province: r.province,
-        city: r.city,
-        practiceAreas: JSON.parse(String(r.practice_areas_json || '[]')),
-        languages: JSON.parse(String(r.languages_json || '[]')),
-        consultationMode: r.consultation_mode,
-        experienceYears: r.experience_years,
-        verificationStatus: r.verification_status,
-        verificationEvidence: r.verification_evidence || '',
-        bio: r.bio,
-        verifiedAt: r.verified_at,
-        isDemo: Boolean(r.is_demo),
-      })),
-    });
-  });
-
-  app.get('/api/lawyers/my-profile', authMiddleware, requireRole('lawyer'), (req: AuthRequest, res) => {
-    const row = db.prepare('SELECT * FROM lawyer_profiles WHERE user_id = ?').get(req.user!.id) as Record<string, unknown> | undefined;
-    if (!row) {
-      res.json({ profile: null });
-      return;
+  app.get('/api/lawyers', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const rows = (await dbQuery(
+        'SELECT * FROM lawyer_profiles ORDER BY verification_status ASC, full_name ASC'
+      )) as Array<Record<string, unknown>>;
+      res.json({
+        lawyers: rows.map((r) => ({
+          id: r.id,
+          userId: r.user_id,
+          fullName: r.full_name,
+          barCouncilNo: r.bar_council_no,
+          province: r.province,
+          city: r.city,
+          practiceAreas: typeof r.practice_areas_json === 'string'
+            ? JSON.parse(r.practice_areas_json || '[]')
+            : (r.practice_areas_json || []),
+          languages: typeof r.languages_json === 'string'
+            ? JSON.parse(r.languages_json || '[]')
+            : (r.languages_json || ['Urdu', 'English']),
+          consultationMode: r.consultation_mode,
+          experienceYears: r.experience_years,
+          verificationStatus: r.verification_status,
+          verificationEvidence: r.verification_evidence || '',
+          bio: r.bio,
+          verifiedAt: r.verified_at,
+          isDemo: Boolean(r.is_demo),
+        })),
+      });
+    } catch (err) {
+      console.error('[Get Lawyers Error]', err);
+      res.status(500).json({ error: 'Unable to fetch lawyers directory.' });
     }
-    res.json({
-      profile: {
-        id: row.id,
-        userId: row.user_id,
-        fullName: row.full_name,
-        barCouncilNo: row.bar_council_no,
-        province: row.province,
-        city: row.city,
-        practiceAreas: JSON.parse(String(row.practice_areas_json || '[]')),
-        languages: JSON.parse(String(row.languages_json || '[]')),
-        consultationMode: row.consultation_mode,
-        experienceYears: row.experience_years,
-        verificationStatus: row.verification_status,
-        verificationEvidence: row.verification_evidence || '',
-        bio: row.bio,
-        verifiedAt: row.verified_at,
-        isDemo: Boolean(row.is_demo),
-      },
-    });
   });
 
-  app.put('/api/lawyers/my-profile', authMiddleware, requireRole('lawyer'), (req: AuthRequest, res) => {
-    const { fullName, barCouncilNo, province, city, practiceAreas, languages, consultationMode, experienceYears, bio, verificationEvidence } = req.body ?? {};
-    const existing = db.prepare('SELECT * FROM lawyer_profiles WHERE user_id = ?').get(req.user!.id) as Record<string, unknown> | undefined;
-    const nextBar = String(barCouncilNo || '').trim();
-    const nextStatus = existing?.verification_status === 'approved' ? 'approved' : nextBar.length > 2 ? 'pending' : 'incomplete';
-
-    if (existing) {
-      db.prepare(
-        `UPDATE lawyer_profiles SET full_name = ?, bar_council_no = ?, province = ?, city = ?,
-         practice_areas_json = ?, languages_json = ?, consultation_mode = ?, experience_years = ?,
-         verification_status = ?, verification_evidence = ?, bio = ? WHERE user_id = ?`
-      ).run(
-        String(fullName || existing.full_name),
-        nextBar,
-        String(province || existing.province),
-        String(city || existing.city),
-        JSON.stringify(Array.isArray(practiceAreas) ? practiceAreas : []),
-        JSON.stringify(Array.isArray(languages) ? languages : ['Urdu', 'English']),
-        String(consultationMode || 'Online & In-Person'),
-        experienceYears ? Number(experienceYears) : null,
-        nextStatus,
-        verificationEvidence !== undefined ? String(verificationEvidence) : String(existing.verification_evidence || ''),
-        String(bio || ''),
-        req.user!.id
-      );
-    }
-    res.json({ ok: true, verificationStatus: nextStatus });
-  });
-
-  app.get('/api/consultations', authMiddleware, (req: AuthRequest, res) => {
-    const u = req.user!;
-    if (u.role === 'lawyer') {
-      const lp = db.prepare('SELECT id FROM lawyer_profiles WHERE user_id = ?').get(u.id) as { id: string } | undefined;
-      if (!lp) {
-        res.json({ requests: [] });
+  app.get('/api/lawyers/my-profile', authMiddleware, requireRole('lawyer'), async (req: AuthRequest, res) => {
+    try {
+      const row = (await dbQueryOne('SELECT * FROM lawyer_profiles WHERE user_id = ?', [req.user!.id])) as Record<string, unknown> | undefined;
+      if (!row) {
+        res.json({ profile: null });
         return;
       }
-      const rows = db
-        .prepare(
+      res.json({
+        profile: {
+          id: row.id,
+          userId: row.user_id,
+          fullName: row.full_name,
+          barCouncilNo: row.bar_council_no,
+          province: row.province,
+          city: row.city,
+          practiceAreas: typeof row.practice_areas_json === 'string'
+            ? JSON.parse(row.practice_areas_json || '[]')
+            : (row.practice_areas_json || []),
+          languages: typeof row.languages_json === 'string'
+            ? JSON.parse(row.languages_json || '[]')
+            : (row.languages_json || ['Urdu', 'English']),
+          consultationMode: row.consultation_mode,
+          experienceYears: row.experience_years,
+          verificationStatus: row.verification_status,
+          verificationEvidence: row.verification_evidence || '',
+          bio: row.bio,
+          verifiedAt: row.verified_at,
+          isDemo: Boolean(row.is_demo),
+        },
+      });
+    } catch (err) {
+      console.error('[Get My Profile Error]', err);
+      res.status(500).json({ error: 'Unable to fetch lawyer profile.' });
+    }
+  });
+
+  app.put('/api/lawyers/my-profile', authMiddleware, requireRole('lawyer'), async (req: AuthRequest, res) => {
+    try {
+      const { fullName, barCouncilNo, province, city, practiceAreas, languages, consultationMode, experienceYears, bio, verificationEvidence } = req.body ?? {};
+      const existing = (await dbQueryOne('SELECT * FROM lawyer_profiles WHERE user_id = ?', [req.user!.id])) as Record<string, unknown> | undefined;
+      const nextBar = String(barCouncilNo || '').trim();
+      const nextStatus = existing?.verification_status === 'approved' ? 'approved' : nextBar.length > 2 ? 'pending' : 'incomplete';
+
+      if (existing) {
+        await dbRun(
+          `UPDATE lawyer_profiles SET full_name = ?, bar_council_no = ?, province = ?, city = ?,
+           practice_areas_json = ?, languages_json = ?, consultation_mode = ?, experience_years = ?,
+           verification_status = ?, verification_evidence = ?, bio = ? WHERE user_id = ?`,
+          [
+            String(fullName || existing.full_name),
+            nextBar,
+            String(province || existing.province),
+            String(city || existing.city),
+            JSON.stringify(Array.isArray(practiceAreas) ? practiceAreas : []),
+            JSON.stringify(Array.isArray(languages) ? languages : ['Urdu', 'English']),
+            String(consultationMode || 'Online & In-Person'),
+            experienceYears ? Number(experienceYears) : null,
+            nextStatus,
+            verificationEvidence !== undefined ? String(verificationEvidence) : String(existing.verification_evidence || ''),
+            String(bio || ''),
+            req.user!.id,
+          ]
+        );
+      }
+      res.json({ ok: true, verificationStatus: nextStatus });
+    } catch (err) {
+      console.error('[Update My Profile Error]', err);
+      res.status(500).json({ error: 'Unable to update lawyer profile.' });
+    }
+  });
+
+  app.get('/api/consultations', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const u = req.user!;
+      if (u.role === 'lawyer') {
+        const lp = (await dbQueryOne('SELECT id FROM lawyer_profiles WHERE user_id = ?', [u.id])) as { id: string } | undefined;
+        if (!lp) {
+          res.json({ requests: [] });
+          return;
+        }
+        const rows = (await dbQuery(
           `SELECT cr.*, u.name as citizen_name, c.title as case_title, c.description as case_description,
                   c.ai_summary, c.user_confirmed_summary, c.jurisdiction
            FROM consultation_requests cr
            JOIN users u ON u.id = cr.citizen_id
            JOIN cases c ON c.id = cr.case_id
-           WHERE cr.lawyer_profile_id = ? ORDER BY cr.updated_at DESC`
-        )
-        .all(lp.id) as Array<Record<string, unknown>>;
+           WHERE cr.lawyer_profile_id = ? ORDER BY cr.updated_at DESC`,
+          [lp.id]
+        )) as Array<Record<string, unknown>>;
 
-      const enriched = rows.map((r) => {
-        const docIds = JSON.parse(String(r.shared_doc_ids_json || '[]')) as string[];
-        const draftIds = JSON.parse(String(r.shared_draft_ids_json || '[]')) as string[];
-        const sharedDocs = docIds.length
-          ? db.prepare(`SELECT id, original_name, doc_type, raw_extracted_text, analysis_json FROM documents WHERE id IN (${docIds.map(() => '?').join(',')})`).all(...docIds)
-          : [];
-        const sharedDrafts = draftIds.length
-          ? db.prepare(`SELECT id, title, content, status FROM drafts WHERE id IN (${draftIds.map(() => '?').join(',')})`).all(...draftIds)
-          : [];
-        return {
+        const enriched = await Promise.all(
+          rows.map(async (r) => {
+            const docIds = (typeof r.shared_doc_ids_json === 'string'
+              ? JSON.parse(r.shared_doc_ids_json || '[]')
+              : (r.shared_doc_ids_json || [])) as string[];
+            const draftIds = (typeof r.shared_draft_ids_json === 'string'
+              ? JSON.parse(r.shared_draft_ids_json || '[]')
+              : (r.shared_draft_ids_json || [])) as string[];
+
+            const sharedDocs = docIds.length
+              ? await dbQuery(
+                  `SELECT id, original_name, doc_type, raw_extracted_text, analysis_json FROM documents WHERE id IN (${docIds.map(() => '?').join(',')})`,
+                  docIds
+                )
+              : [];
+            const sharedDrafts = draftIds.length
+              ? await dbQuery(
+                  `SELECT id, title, content, status FROM drafts WHERE id IN (${draftIds.map(() => '?').join(',')})`,
+                  draftIds
+                )
+              : [];
+            return {
+              id: r.id,
+              citizenId: r.citizen_id,
+              citizenName: r.citizen_name,
+              lawyerProfileId: r.lawyer_profile_id,
+              caseId: r.case_id,
+              caseTitle: r.case_title,
+              caseDescription: r.case_description,
+              aiSummary: r.ai_summary,
+              userConfirmedSummary: r.user_confirmed_summary,
+              jurisdiction: r.jurisdiction,
+              sharedDocIds: docIds,
+              sharedDraftIds: draftIds,
+              sharedDocs,
+              sharedDrafts,
+              consentGranted: Boolean(r.consent_granted),
+              consentTimestamp: r.consent_timestamp,
+              citizenNote: r.citizen_note,
+              status: r.status,
+              lawyerNotes: r.lawyer_notes,
+              createdAt: r.created_at,
+              updatedAt: r.updated_at,
+            };
+          })
+        );
+        res.json({ requests: enriched });
+        return;
+      }
+
+      const rows = (await dbQuery(
+        `SELECT cr.*, lp.full_name as lawyer_name, c.title as case_title
+         FROM consultation_requests cr
+         JOIN lawyer_profiles lp ON lp.id = cr.lawyer_profile_id
+         JOIN cases c ON c.id = cr.case_id
+         WHERE cr.citizen_id = ? ORDER BY cr.updated_at DESC`,
+        [u.id]
+      )) as Array<Record<string, unknown>>;
+      res.json({
+        requests: rows.map((r) => ({
           id: r.id,
           citizenId: r.citizen_id,
-          citizenName: r.citizen_name,
           lawyerProfileId: r.lawyer_profile_id,
+          lawyerName: r.lawyer_name,
           caseId: r.case_id,
           caseTitle: r.case_title,
-          caseDescription: r.case_description,
-          aiSummary: r.ai_summary,
-          userConfirmedSummary: r.user_confirmed_summary,
-          jurisdiction: r.jurisdiction,
-          sharedDocIds: docIds,
-          sharedDraftIds: draftIds,
-          sharedDocs,
-          sharedDrafts,
+          sharedDocIds: typeof r.shared_doc_ids_json === 'string'
+            ? JSON.parse(r.shared_doc_ids_json || '[]')
+            : (r.shared_doc_ids_json || []),
+          sharedDraftIds: typeof r.shared_draft_ids_json === 'string'
+            ? JSON.parse(r.shared_draft_ids_json || '[]')
+            : (r.shared_draft_ids_json || []),
           consentGranted: Boolean(r.consent_granted),
           consentTimestamp: r.consent_timestamp,
           citizenNote: r.citizen_note,
@@ -2546,123 +2617,110 @@ async function sendBrevoOtpEmail(
           lawyerNotes: r.lawyer_notes,
           createdAt: r.created_at,
           updatedAt: r.updated_at,
-        };
+        })),
       });
-      res.json({ requests: enriched });
-      return;
+    } catch (err) {
+      console.error('[Get Consultations Error]', err);
+      res.status(500).json({ error: 'Unable to fetch consultations.' });
     }
-
-    const rows = db
-      .prepare(
-        `SELECT cr.*, lp.full_name as lawyer_name, c.title as case_title
-         FROM consultation_requests cr
-         JOIN lawyer_profiles lp ON lp.id = cr.lawyer_profile_id
-         JOIN cases c ON c.id = cr.case_id
-         WHERE cr.citizen_id = ? ORDER BY cr.updated_at DESC`
-      )
-      .all(u.id) as Array<Record<string, unknown>>;
-    res.json({
-      requests: rows.map((r) => ({
-        id: r.id,
-        citizenId: r.citizen_id,
-        lawyerProfileId: r.lawyer_profile_id,
-        lawyerName: r.lawyer_name,
-        caseId: r.case_id,
-        caseTitle: r.case_title,
-        sharedDocIds: JSON.parse(String(r.shared_doc_ids_json || '[]')),
-        sharedDraftIds: JSON.parse(String(r.shared_draft_ids_json || '[]')),
-        consentGranted: Boolean(r.consent_granted),
-        consentTimestamp: r.consent_timestamp,
-        citizenNote: r.citizen_note,
-        status: r.status,
-        lawyerNotes: r.lawyer_notes,
-        createdAt: r.created_at,
-        updatedAt: r.updated_at,
-      })),
-    });
   });
 
-  app.post('/api/consultations', authMiddleware, (req: AuthRequest, res) => {
-    const { lawyerProfileId, caseId, sharedDocIds, sharedDraftIds, consentGranted, citizenNote } = req.body ?? {};
-    if (!consentGranted) {
-      res.status(400).json({ error: 'Explicit sharing consent is required before sending case information to a lawyer.' });
-      return;
-    }
-    const ownedCase = db.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').get(caseId, req.user!.id);
-    if (!ownedCase) {
-      res.status(403).json({ error: 'Selected case does not belong to you.' });
-      return;
-    }
-    const lawyerExists = db.prepare('SELECT id FROM lawyer_profiles WHERE id = ?').get(String(lawyerProfileId || ''));
-    if (!lawyerExists) {
-      res.status(404).json({ error: 'Selected lawyer profile not found.' });
-      return;
-    }
+  app.post('/api/consultations', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const { lawyerProfileId, caseId, sharedDocIds, sharedDraftIds, consentGranted, citizenNote } = req.body ?? {};
+      if (!consentGranted) {
+        res.status(400).json({ error: 'Explicit sharing consent is required before sending case information to a lawyer.' });
+        return;
+      }
+      const ownedCase = await dbQueryOne('SELECT id FROM cases WHERE id = ? AND user_id = ?', [caseId, req.user!.id]);
+      if (!ownedCase) {
+        res.status(403).json({ error: 'Selected case does not belong to you.' });
+        return;
+      }
+      const lawyerExists = await dbQueryOne('SELECT id FROM lawyer_profiles WHERE id = ?', [String(lawyerProfileId || '')]);
+      if (!lawyerExists) {
+        res.status(404).json({ error: 'Selected lawyer profile not found.' });
+        return;
+      }
 
-    const docIds = Array.isArray(sharedDocIds)
-      ? sharedDocIds.filter((id) => Boolean(db.prepare('SELECT id FROM documents WHERE id = ? AND user_id = ?').get(String(id), req.user!.id)))
-      : [];
-    const draftIds = Array.isArray(sharedDraftIds)
-      ? sharedDraftIds.filter((id) => Boolean(db.prepare('SELECT id FROM drafts WHERE id = ? AND user_id = ?').get(String(id), req.user!.id)))
-      : [];
+      const docIds: string[] = [];
+      if (Array.isArray(sharedDocIds)) {
+        for (const id of sharedDocIds) {
+          const doc = await dbQueryOne('SELECT id FROM documents WHERE id = ? AND user_id = ?', [String(id), req.user!.id]);
+          if (doc) docIds.push(String(id));
+        }
+      }
+      const draftIds: string[] = [];
+      if (Array.isArray(sharedDraftIds)) {
+        for (const id of sharedDraftIds) {
+          const draft = await dbQueryOne('SELECT id FROM drafts WHERE id = ? AND user_id = ?', [String(id), req.user!.id]);
+          if (draft) draftIds.push(String(id));
+        }
+      }
 
-    const now = new Date().toISOString();
-    const id = newId('req');
-    db.prepare(
-      `INSERT INTO consultation_requests (
-        id, citizen_id, lawyer_profile_id, case_id, shared_doc_ids_json, shared_draft_ids_json,
-        consent_granted, consent_timestamp, citizen_note, status, lawyer_notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 'pending', '', ?, ?)`
-    ).run(id, req.user!.id, String(lawyerProfileId), String(caseId), JSON.stringify(docIds), JSON.stringify(draftIds), now, String(citizenNote || ''), now, now);
-
-    db.prepare('INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-      newId('evt'),
-      String(caseId),
-      'lawyer_requested',
-      'Consultation Requested with Explicit Consent',
-      `Shared ${docIds.length} document(s) and ${draftIds.length} draft(s).`,
-      now.slice(0, 10),
-      now
-    );
-
-    logAudit(req.user!.id, req.user!.role, 'consultation_requested', 'consultation_request', id, `Consented ${docIds.length} docs`);
-    res.status(201).json({ id });
-  });
-
-  app.patch('/api/consultations/:id', authMiddleware, requireRole('lawyer'), (req: AuthRequest, res) => {
-    const lp = db.prepare('SELECT id FROM lawyer_profiles WHERE user_id = ?').get(req.user!.id) as { id: string } | undefined;
-    if (!lp) {
-      res.status(403).json({ error: 'Lawyer profile not found.' });
-      return;
-    }
-    const existing = db.prepare('SELECT * FROM consultation_requests WHERE id = ? AND lawyer_profile_id = ?').get(req.params.id, lp.id) as Record<string, unknown> | undefined;
-    if (!existing) {
-      res.status(404).json({ error: 'Consultation request not found.' });
-      return;
-    }
-    const { status, lawyerNotes } = req.body ?? {};
-    const nextStatus = status && ['pending', 'accepted', 'declined', 'completed'].includes(String(status))
-      ? String(status)
-      : String(existing.status);
-    const now = new Date().toISOString();
-    db.prepare('UPDATE consultation_requests SET status = ?, lawyer_notes = ?, updated_at = ? WHERE id = ?').run(
-      nextStatus,
-      lawyerNotes !== undefined ? String(lawyerNotes) : String(existing.lawyer_notes),
-      now,
-      req.params.id
-    );
-    if (lawyerNotes) {
-      db.prepare('INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-        newId('evt'),
-        String(existing.case_id),
-        'lawyer_review',
-        'Lawyer Review Note Added',
-        String(lawyerNotes).slice(0, 180),
-        now.slice(0, 10),
-        now
+      const now = new Date().toISOString();
+      const id = newId('req');
+      await dbRun(
+        `INSERT INTO consultation_requests (
+          id, citizen_id, lawyer_profile_id, case_id, shared_doc_ids_json, shared_draft_ids_json,
+          consent_granted, consent_timestamp, citizen_note, status, lawyer_notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 'pending', '', ?, ?)`,
+        [id, req.user!.id, String(lawyerProfileId), String(caseId), JSON.stringify(docIds), JSON.stringify(draftIds), now, String(citizenNote || ''), now, now]
       );
+
+      await dbRun(
+        'INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [
+          newId('evt'),
+          String(caseId),
+          'lawyer_requested',
+          'Consultation Requested with Explicit Consent',
+          `Shared ${docIds.length} document(s) and ${draftIds.length} draft(s).`,
+          now.slice(0, 10),
+          now,
+        ]
+      );
+
+      logAudit(req.user!.id, req.user!.role, 'consultation_requested', 'consultation_request', id, `Consented ${docIds.length} docs`);
+      res.status(201).json({ id });
+    } catch (err) {
+      console.error('[Post Consultation Error]', err);
+      res.status(500).json({ error: 'Unable to create consultation request.' });
     }
-    res.json({ ok: true });
+  });
+
+  app.patch('/api/consultations/:id', authMiddleware, requireRole('lawyer'), async (req: AuthRequest, res) => {
+    try {
+      const lp = (await dbQueryOne('SELECT id FROM lawyer_profiles WHERE user_id = ?', [req.user!.id])) as { id: string } | undefined;
+      if (!lp) {
+        res.status(403).json({ error: 'Lawyer profile not found.' });
+        return;
+      }
+      const existing = (await dbQueryOne('SELECT * FROM consultation_requests WHERE id = ? AND lawyer_profile_id = ?', [req.params.id, lp.id])) as Record<string, unknown> | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Consultation request not found.' });
+        return;
+      }
+      const { status, lawyerNotes } = req.body ?? {};
+      const nextStatus = status && ['pending', 'accepted', 'declined', 'completed'].includes(String(status))
+        ? String(status)
+        : String(existing.status);
+      const now = new Date().toISOString();
+      await dbRun(
+        'UPDATE consultation_requests SET status = ?, lawyer_notes = ?, updated_at = ? WHERE id = ?',
+        [nextStatus, lawyerNotes !== undefined ? String(lawyerNotes) : String(existing.lawyer_notes), now, req.params.id]
+      );
+      if (lawyerNotes) {
+        await dbRun(
+          'INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [newId('evt'), String(existing.case_id), 'lawyer_review', 'Lawyer Review Note Added', String(lawyerNotes).slice(0, 180), now.slice(0, 10), now]
+        );
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[Patch Consultation Error]', err);
+      res.status(500).json({ error: 'Unable to update consultation request.' });
+    }
   });
 
   // --- VOICE TRANSCRIPTION & TTS ---
@@ -2704,117 +2762,117 @@ async function sendBrevoOtpEmail(
   });
 
   // --- ADMIN WORKSPACE ---
-  app.get('/api/admin/overview', authMiddleware, requireRole('admin'), (req: AuthRequest, res) => {
-    const users = (req.user!.is_demo
-      ? db.prepare("SELECT id, email, name, role, province, city, is_demo, created_at FROM users WHERE is_demo = 1 ORDER BY created_at DESC").all()
-      : db.prepare('SELECT id, email, name, role, province, city, is_demo, created_at FROM users ORDER BY created_at DESC').all()) as Array<Record<string, any>>;
-    const lawyers = (req.user!.is_demo
-      ? db.prepare('SELECT * FROM lawyer_profiles WHERE is_demo = 1 ORDER BY verification_status ASC').all()
-      : db.prepare('SELECT * FROM lawyer_profiles ORDER BY verification_status ASC').all()) as Array<Record<string, any>>;
-    const sources = db.prepare('SELECT * FROM legal_sources ORDER BY jurisdiction ASC, title ASC').all() as Array<Record<string, any>>;
-    const services = db.prepare('SELECT * FROM government_services ORDER BY category ASC, title ASC').all() as Array<Record<string, any>>;
-    const reports = (req.user!.is_demo
-      ? db.prepare("SELECT * FROM reported_content WHERE user_id IN (SELECT id FROM users WHERE is_demo = 1) ORDER BY created_at DESC").all()
-      : db.prepare('SELECT * FROM reported_content ORDER BY created_at DESC').all()) as Array<Record<string, any>>;
-    const logs = (req.user!.is_demo
-      ? db.prepare("SELECT * FROM audit_logs WHERE actor_user_id IN (SELECT id FROM users WHERE is_demo = 1) ORDER BY created_at DESC LIMIT 40").all()
-      : db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 40').all()) as Array<Record<string, any>>;
-    const impactRows = db.prepare(
-      `SELECT event_name, is_demo, COUNT(*) as event_count
-       FROM impact_events
-       GROUP BY event_name, is_demo
-       ORDER BY event_count DESC`
-    ).all() as Array<{ event_name: string; is_demo: number; event_count: number }>;
-    const impact = {
-      real: impactRows.filter((row) => row.is_demo === 0).map((row) => ({ eventName: row.event_name, count: row.event_count })),
-      demo: impactRows.filter((row) => row.is_demo === 1).map((row) => ({ eventName: row.event_name, count: row.event_count })),
-    };
-    res.json({
-      users: users.map((u) => ({
-        id: u.id,
-        email: u.email,
-        name: u.name,
-        role: u.role,
-        province: u.province,
-        city: u.city,
-        isDemo: Boolean(u.is_demo),
-        createdAt: u.created_at,
-      })),
-      lawyers: lawyers.map((l) => ({
-        id: l.id,
-        fullName: l.full_name,
-        barCouncilNo: l.bar_council_no,
-        province: l.province,
-        city: l.city,
-        verificationStatus: l.verification_status,
-        verificationEvidence: l.verification_evidence || '',
-        isDemo: Boolean(l.is_demo),
-      })),
-      sources: sources.map((s) => ({
-        id: s.id,
-        title: s.title,
-        issuingAuthority: s.issuing_authority,
-        officialUrl: s.official_url,
-        jurisdiction: s.jurisdiction,
-        category: s.category || '',
-        topic: s.topic,
-        reviewStatus: s.review_status,
-        lastCheckedDate: s.last_checked_date,
-        active: Boolean(s.active),
-      })),
-      services: services.map((sv) => ({
-        id: sv.id,
-        title: sv.title,
-        category: sv.category,
-        jurisdiction: sv.jurisdiction,
-        district: sv.district,
-        authority: sv.authority,
-        officialUrl: sv.official_url,
-        contactInfo: sv.contact_info || '',
-        lastCheckedDate: sv.last_checked_date,
-        sourceStatus: sv.source_status,
-        active: Boolean(sv.active),
-      })),
-      reports: reports.map((r) => ({
-        id: r.id,
-        userId: r.user_id,
-        module: r.module,
-        referenceId: r.reference_id,
-        reason: r.reason,
-        status: r.status,
-        adminNotes: r.admin_notes,
-        createdAt: r.created_at,
-      })),
-      logs: logs.map((lg) => ({
-        id: lg.id,
-        actorUserId: lg.actor_user_id,
-        actorRole: lg.actor_role,
-        action: lg.action,
-        targetType: lg.target_type,
-        targetId: lg.target_id,
-        details: lg.details,
-        createdAt: lg.created_at,
-      })),
-      impact,
-      isDemoAdmin: Boolean(req.user!.is_demo),
-    });
+  app.get('/api/admin/overview', authMiddleware, requireRole('admin'), async (req: AuthRequest, res) => {
+    try {
+      const users = (await dbQuery('SELECT id, email, name, role, province, city, is_demo, created_at FROM users ORDER BY created_at DESC')) as Array<Record<string, any>>;
+      const lawyers = (await dbQuery('SELECT * FROM lawyer_profiles ORDER BY verification_status ASC')) as Array<Record<string, any>>;
+      const sources = (await dbQuery('SELECT * FROM legal_sources ORDER BY jurisdiction ASC, title ASC')) as Array<Record<string, any>>;
+      const services = (await dbQuery('SELECT * FROM government_services ORDER BY category ASC, title ASC')) as Array<Record<string, any>>;
+      const reports = (await dbQuery('SELECT * FROM reported_content ORDER BY created_at DESC')) as Array<Record<string, any>>;
+      const logs = (await dbQuery('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 40')) as Array<Record<string, any>>;
+      const impactRows = (await dbQuery(
+        `SELECT event_name, is_demo, COUNT(*) as event_count
+         FROM impact_events
+         GROUP BY event_name, is_demo
+         ORDER BY event_count DESC`
+      )) as Array<{ event_name: string; is_demo: number; event_count: number }>;
+      const impact = {
+        real: impactRows.filter((row) => Number(row.is_demo) === 0).map((row) => ({ eventName: row.event_name, count: Number(row.event_count) })),
+        demo: impactRows.filter((row) => Number(row.is_demo) === 1).map((row) => ({ eventName: row.event_name, count: Number(row.event_count) })),
+      };
+      res.json({
+        users: users.map((u) => ({
+          id: u.id,
+          email: u.email,
+          name: u.name,
+          role: u.role,
+          province: u.province,
+          city: u.city,
+          isDemo: Boolean(u.is_demo),
+          createdAt: u.created_at,
+        })),
+        lawyers: lawyers.map((l) => ({
+          id: l.id,
+          fullName: l.full_name,
+          barCouncilNo: l.bar_council_no,
+          province: l.province,
+          city: l.city,
+          verificationStatus: l.verification_status,
+          verificationEvidence: l.verification_evidence || '',
+          isDemo: Boolean(l.is_demo),
+        })),
+        sources: sources.map((s) => ({
+          id: s.id,
+          title: s.title,
+          issuingAuthority: s.issuing_authority,
+          officialUrl: s.official_url,
+          jurisdiction: s.jurisdiction,
+          category: s.category || '',
+          topic: s.topic,
+          reviewStatus: s.review_status,
+          lastCheckedDate: s.last_checked_date,
+          active: Boolean(s.active),
+        })),
+        services: services.map((sv) => ({
+          id: sv.id,
+          title: sv.title,
+          category: sv.category,
+          jurisdiction: sv.jurisdiction,
+          district: sv.district,
+          authority: sv.authority,
+          officialUrl: sv.official_url,
+          contactInfo: sv.contact_info || '',
+          lastCheckedDate: sv.last_checked_date,
+          sourceStatus: sv.source_status,
+          active: Boolean(sv.active),
+        })),
+        reports: reports.map((r) => ({
+          id: r.id,
+          userId: r.user_id,
+          module: r.module,
+          referenceId: r.reference_id,
+          reason: r.reason,
+          status: r.status,
+          adminNotes: r.admin_notes,
+          createdAt: r.created_at,
+        })),
+        logs: logs.map((lg) => ({
+          id: lg.id,
+          actorUserId: lg.actor_user_id,
+          actorRole: lg.actor_role,
+          action: lg.action,
+          targetType: lg.target_type,
+          targetId: lg.target_id,
+          details: lg.details,
+          createdAt: lg.created_at,
+        })),
+        impact,
+        isDemoAdmin: Boolean(req.user!.is_demo),
+      });
+    } catch (err) {
+      console.error('[Admin Overview Error]', err);
+      res.status(500).json({ error: 'Unable to fetch admin overview.' });
+    }
   });
 
-  app.patch('/api/admin/lawyers/:id/verify', authMiddleware, requireRole('admin'), requireRealAdmin, (req: AuthRequest, res) => {
-    const { status } = req.body ?? {};
-    if (!['incomplete', 'pending', 'approved', 'rejected', 'expired'].includes(String(status))) {
-      res.status(400).json({ error: 'Invalid verification status.' });
-      return;
+  app.patch('/api/admin/lawyers/:id/verify', authMiddleware, requireRole('admin'), requireRealAdmin, async (req: AuthRequest, res) => {
+    try {
+      const { status } = req.body ?? {};
+      if (!['incomplete', 'pending', 'approved', 'rejected', 'expired'].includes(String(status))) {
+        res.status(400).json({ error: 'Invalid verification status.' });
+        return;
+      }
+      const now = new Date().toISOString();
+      await dbRun(
+        'UPDATE lawyer_profiles SET verification_status = ?, verified_by = ?, verified_at = ? WHERE id = ?',
+        [String(status), req.user!.id, status === 'approved' ? now : null, req.params.id]
+      );
+      logAudit(req.user!.id, 'admin', 'lawyer_verification_updated', 'lawyer_profile', req.params.id, `Status set to ${status}`);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[Admin Verify Lawyer Error]', err);
+      res.status(500).json({ error: 'Unable to update verification status.' });
     }
-    const now = new Date().toISOString();
-    db.prepare('UPDATE lawyer_profiles SET verification_status = ?, verified_by = ?, verified_at = ? WHERE id = ?').run(
-      String(status),
-      req.user!.id,
-      status === 'approved' ? now : null,
-      req.params.id
-    );
-    logAudit(req.user!.id, 'admin', 'lawyer_verification_updated', 'lawyer_profile', req.params.id, `Status set to ${status}`);
-    res.json({ ok: true });
   });
 
   app.post('/api/admin/sources', authMiddleware, requireRole('admin'), requireRealAdmin, (req: AuthRequest, res) => {

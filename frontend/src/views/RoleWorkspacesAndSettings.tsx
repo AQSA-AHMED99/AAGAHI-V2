@@ -4,7 +4,6 @@ import {
   XCircle,
   Shield,
   ExternalLink,
-  UserCheck,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { PAKISTAN_JURISDICTIONS } from '../lib/i18n';
@@ -731,9 +730,6 @@ export function SettingsAndAuthView({
   const [city, setCity] = useState(user.city);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [profileErr, setProfileErr] = useState<string | null>(null);
-  const [authErr, setAuthErr] = useState<string | null>(null);
-  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
-  const [isDeleting, setIsDeleting] = useState(false);
 
   useEffect(() => {
     setName(user.name);
@@ -759,9 +755,23 @@ export function SettingsAndAuthView({
 
   return (
     <div className="space-y-6 pb-8">
-      {/* Language & Accessibility */}
+      {/* Profile, Language & Accessibility */}
       <section className="rounded-xl border border-[#D4DDD8] bg-white p-5 sm:p-6 space-y-5">
-        <h2 className="text-xl font-bold text-[#17231F]">Profile, Language &amp; Accessibility</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EDF1EF] pb-4">
+          <div>
+            <h2 className="text-xl font-bold text-[#17231F]">Profile &amp; Settings</h2>
+            <p className="text-xs text-[#68766F]">
+              Signed in as <strong className="text-[#17231F]">{user.name}</strong> ({user.email}) · <span className="uppercase text-[#075B43] font-semibold">{user.role}</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onLogout}
+            className="rounded-lg border border-[#D4DDD8] bg-white px-3.5 py-2 text-xs font-medium text-[#17231F] hover:bg-[#F6F8F7] transition-colors"
+          >
+            Sign Out
+          </button>
+        </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           <form onSubmit={saveProfile} className="space-y-3">
@@ -827,76 +837,6 @@ export function SettingsAndAuthView({
             </div>
           </div>
         </div>
-      </section>
-
-      {/* Account Session & Management */}
-      <section className="rounded-xl border border-[#E1E7E4] bg-white p-5 sm:p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#EDF1EF] pb-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <UserCheck className="h-4 w-4 text-[#075B43]" />
-              <h3 className="text-base font-semibold text-[#17231F]">Account &amp; Session</h3>
-              <span className="rounded-full bg-[#EAF5EF] px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wider text-[#075B43] border border-[#BCE0CA]">
-                {user.role}
-              </span>
-            </div>
-            <p className="text-xs text-[#68766F]">
-              Signed in as <strong className="text-[#17231F]">{user.name}</strong> ({user.email})
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onLogout}
-              className="rounded-lg border border-[#D4DDD8] bg-white px-3.5 py-2 text-xs font-medium text-[#17231F] hover:bg-[#F6F8F7] transition-colors"
-            >
-              Sign Out
-            </button>
-            {confirmDeleteAccount ? (
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={isDeleting}
-                  onClick={async () => {
-                    setIsDeleting(true);
-                    setAuthErr(null);
-                    try {
-                      await apiFetch('/api/auth/account', { method: 'DELETE' });
-                      onLogout();
-                    } catch (err) {
-                      setAuthErr(err instanceof Error ? err.message : 'Unable to delete account.');
-                      setIsDeleting(false);
-                    }
-                  }}
-                  className="rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
-                >
-                  {isDeleting ? 'Deleting...' : 'Confirm Permanent Delete'}
-                </button>
-                <button
-                  type="button"
-                  disabled={isDeleting}
-                  onClick={() => setConfirmDeleteAccount(false)}
-                  className="rounded-lg border border-[#D4DDD8] px-2.5 py-2 text-xs text-[#68766F] hover:bg-[#F6F8F7]"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteAccount(true)}
-                className="rounded-lg border border-red-200 px-3.5 py-2 text-xs font-medium text-red-700 hover:bg-red-50 transition-colors"
-              >
-                Delete My Account
-              </button>
-            )}
-          </div>
-        </div>
-        {authErr && (
-          <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-red-700">
-            {authErr}
-          </div>
-        )}
       </section>
     </div>
   );

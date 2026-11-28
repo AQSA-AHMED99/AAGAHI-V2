@@ -116,11 +116,21 @@ export default function App() {
     document.documentElement.classList.toggle('aagahi-large-text', largeText);
   }, [largeText]);
 
+  useEffect(() => {
+    if (user?.role === 'lawyer' && activeSection === 'lawyers') {
+      setActiveSection('lawyer-workspace');
+    }
+  }, [user?.role, activeSection]);
+
   const navigate = (section: NavSection, caseId?: string, docId?: string, draftId?: string) => {
+    let target = section;
+    if (target === 'lawyers' && user?.role === 'lawyer') {
+      target = 'lawyer-workspace';
+    }
     if (caseId) setSelectedCaseId(caseId);
     if (docId) setSelectedDocId(docId);
     if (draftId) setSelectedDraftId(draftId);
-    setActiveSection(section);
+    setActiveSection(target);
     setMobileMenuOpen(false);
     mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -545,7 +555,10 @@ export default function App() {
     ...(user.role === 'admin'
       ? [{ id: 'admin-workspace' as NavSection, icon: ShieldCheck }]
       : []),
-    ...CITIZEN_NAV,
+    ...CITIZEN_NAV.filter((item) => {
+      if (item.id === 'lawyers' && user.role === 'lawyer') return false;
+      return true;
+    }),
   ];
 
   const renderSidebarLinks = () => (
@@ -599,47 +612,7 @@ export default function App() {
             </button>
           </div>
 
-          {/* Zone 2: Concise single-line navigation links */}
-          <div className="hidden md:flex items-center gap-6 text-sm font-medium text-[#68766F]">
-            <button
-              type="button"
-              onClick={() => navigate('ask')}
-              className={`hover:text-[#075B43] transition-colors whitespace-nowrap shrink-0 ${
-                activeSection === 'ask' ? 'text-[#075B43] font-semibold' : ''
-              }`}
-            >
-              {copy.nav.ask}
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('documents-intel')}
-              className={`hover:text-[#075B43] transition-colors whitespace-nowrap shrink-0 ${
-                activeSection === 'documents-intel' ? 'text-[#075B43] font-semibold' : ''
-              }`}
-            >
-              {copy.nav['documents-library']}
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('services')}
-              className={`hover:text-[#075B43] transition-colors whitespace-nowrap shrink-0 ${
-                activeSection === 'services' ? 'text-[#075B43] font-semibold' : ''
-              }`}
-            >
-              {copy.nav.services}
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('cases')}
-              className={`hover:text-[#075B43] transition-colors whitespace-nowrap shrink-0 ${
-                activeSection === 'cases' ? 'text-[#075B43] font-semibold' : ''
-              }`}
-            >
-              {copy.nav.cases}
-            </button>
-          </div>
-
-          {/* Zone 3: 1 Primary Action */}
+          {/* Primary Action */}
           <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
@@ -675,13 +648,22 @@ export default function App() {
                   </button>
                 ))}
               </div>
-              <button
-                type="button"
-                onClick={() => navigate('settings')}
-                className="w-full text-start text-xs text-[#68766F] hover:text-[#17231F] truncate px-1"
-              >
-                {user.name} · {user.role}
-              </button>
+              <div className="flex items-center justify-between gap-2 px-1">
+                <button
+                  type="button"
+                  onClick={() => navigate('settings')}
+                  className="text-start text-xs text-[#68766F] hover:text-[#17231F] truncate"
+                >
+                  {user.name} · {user.role}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="text-[11px] font-medium text-[#68766F] hover:text-red-700 transition-colors shrink-0"
+                >
+                  Sign Out
+                </button>
+              </div>
             </div>
           </aside>
 
