@@ -1,4 +1,5 @@
 import { db, newId } from './db.ts';
+import { PAKISTAN_LEGAL_CORPUS } from './corpus.ts';
 
 export interface LegalChunkHit {
   id: string;
@@ -296,18 +297,62 @@ export function searchLegalCorpus(params: SearchLegalParams): {
   topScore: number;
   strongMatch: boolean;
 } {
-  ensureLegalChunksPopulated();
+  let rows: Array<Record<string, unknown>> = [];
+  try {
+    ensureLegalChunksPopulated();
+    rows = db
+      .prepare(
+        `SELECT lc.*, ls.title as source_title, ls.issuing_authority, ls.official_url as src_official_url,
+                ls.jurisdiction as src_jurisdiction, ls.province as src_province, ls.category, ls.topic,
+                ls.review_status, ls.amendment_status, ls.last_checked_date, ls.summary, ls.key_provisions
+         FROM legal_chunks lc
+         JOIN legal_sources ls ON ls.id = lc.source_id
+         WHERE ls.active = 1`
+      )
+      .all() as Array<Record<string, unknown>>;
+  } catch {
+    rows = [];
+  }
 
-  const rows = db
-    .prepare(
-      `SELECT lc.*, ls.title as source_title, ls.issuing_authority, ls.official_url as src_official_url,
-              ls.jurisdiction as src_jurisdiction, ls.province as src_province, ls.category, ls.topic,
-              ls.review_status, ls.amendment_status, ls.last_checked_date, ls.summary, ls.key_provisions
-       FROM legal_chunks lc
-       JOIN legal_sources ls ON ls.id = lc.source_id
-       WHERE ls.active = 1`
-    )
-    .all() as Array<Record<string, unknown>>;
+  if (rows.length === 0) {
+    rows = PAKISTAN_LEGAL_CORPUS.flatMap((s) => {
+      const pieces = chunkLegalSource({
+        id: s.id,
+        title: s.title,
+        summary: s.summary,
+        key_provisions: s.keyProvisions,
+        document_content: s.documentContent,
+        jurisdiction: s.jurisdiction,
+        province: s.province,
+        review_status: s.reviewStatus,
+        official_url: s.officialUrl,
+        topic: s.topic,
+      });
+      return pieces.map((p, idx) => ({
+        id: `${s.id}_chk_${idx}`,
+        source_id: s.id,
+        source_title: s.title,
+        issuing_authority: s.issuingAuthority,
+        src_official_url: s.officialUrl,
+        src_jurisdiction: s.jurisdiction,
+        src_province: s.province,
+        category: s.category,
+        topic: s.topic,
+        review_status: s.reviewStatus,
+        amendment_status: s.amendmentStatus,
+        last_checked_date: s.lastCheckedDate,
+        summary: s.summary,
+        key_provisions: s.keyProvisions,
+        section_ref: p.sectionRef,
+        article_ref: p.articleRef,
+        heading: p.heading,
+        content: p.content,
+        page_ref: p.pageRef,
+        keywords: p.keywords,
+        token_count: tokenize(p.content).length,
+      }));
+    });
+  }
 
   if (rows.length === 0) {
     return { chunks: [], sources: [], topScore: 0, strongMatch: false };

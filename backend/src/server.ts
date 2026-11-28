@@ -32,7 +32,7 @@ import {
 } from './ai.ts';
 import { searchLegalCorpus, rebuildSourceChunks } from './rag.ts';
 import { isOfficialSearchConfigured } from './search.ts';
-import { GOVERNMENT_SERVICES_SEED } from './corpus.ts';
+import { GOVERNMENT_SERVICES_SEED, PAKISTAN_LEGAL_CORPUS } from './corpus.ts';
 
 interface AuthUser {
   id: string;
@@ -852,7 +852,7 @@ async function sendBrevoOtpEmail(
     res.json({ ok: true, token, user: formatUser(user) });
   });
 
-  app.post('/api/impact/event', authMiddleware, (req: AuthRequest, res) => {
+  app.post('/api/impact/event', authMiddleware, async (req: AuthRequest, res) => {
     const allowedEvents = new Set([
       'guidance_started',
       'document_uploaded',
@@ -878,88 +878,99 @@ async function sendBrevoOtpEmail(
             .map(([key, value]) => [key.slice(0, 32), typeof value === 'string' ? value.slice(0, 160) : value])
         ))
       : '{}';
-    db.prepare(
-      'INSERT INTO impact_events (id, user_id, event_name, module, is_demo, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).run(newId('imp'), req.user!.id, eventName, moduleName, req.user!.is_demo, metadata, new Date().toISOString());
+    await dbRun(
+      'INSERT INTO impact_events (id, user_id, event_name, module, is_demo, metadata_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [newId('imp'), req.user!.id, eventName, moduleName, req.user!.is_demo ? 1 : 0, metadata, new Date().toISOString()]
+    );
     res.status(201).json({ ok: true });
   });
 
   // --- DASHBOARD SUMMARY ---
-  app.get('/api/dashboard', authMiddleware, (req: AuthRequest, res) => {
-    const uid = req.user!.id;
-    const activeCases = db
-      .prepare("SELECT * FROM cases WHERE user_id = ? AND status NOT IN ('Closed') ORDER BY updated_at DESC")
-      .all(uid) as Array<Record<string, unknown>>;
-    const documentsCount = (db.prepare('SELECT COUNT(*) as c FROM documents WHERE user_id = ?').get(uid) as { c: number }).c;
-    const draftsAwaiting = (
-      db.prepare("SELECT COUNT(*) as c FROM drafts WHERE user_id = ? AND status != 'lawyer_reviewed'").get(uid) as { c: number }
-    ).c;
-    const tasks = db
-      .prepare(
+  app.get('/api/dashboard', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.id;
+      const activeCases = (await dbQuery("SELECT * FROM cases WHERE user_id = ? AND status NOT IN ('Closed') ORDER BY updated_at DESC", [uid])) as Array<Record<string, unknown>>;
+      const docCountRow = (await dbQueryOne('SELECT COUNT(*) as c FROM documents WHERE user_id = ?', [uid])) as { c: number } | undefined;
+      const documentsCount = Number(docCountRow?.c || 0);
+
+      const draftCountRow = (await dbQueryOne("SELECT COUNT(*) as c FROM drafts WHERE user_id = ? AND status != 'lawyer_reviewed'", [uid])) as { c: number } | undefined;
+      const draftsAwaiting = Number(draftCountRow?.c || 0);
+
+      const tasks = (await dbQuery(
         `SELECT t.*, c.title as case_title FROM case_tasks t
          LEFT JOIN cases c ON c.id = t.case_id
-         WHERE t.user_id = ? ORDER BY t.status ASC, t.due_date ASC LIMIT 10`
-      )
-      .all(uid);
-    const reminders = db
-      .prepare(
+         WHERE t.user_id = ? ORDER BY t.status ASC, t.due_date ASC LIMIT 10`,
+        [uid]
+      )) as Array<Record<string, unknown>>;
+
+      const reminders = (await dbQuery(
         `SELECT r.*, c.title as case_title FROM reminders r
          LEFT JOIN cases c ON c.id = r.case_id
          WHERE r.user_id = ? AND r.status NOT IN ('completed', 'cancelled')
-         ORDER BY r.due_date ASC LIMIT 8`
-      )
-      .all(uid);
-    const recentEvents = db
-      .prepare(
+         ORDER BY r.due_date ASC LIMIT 8`,
+        [uid]
+      )) as Array<Record<string, unknown>>;
+
+      const recentEvents = (await dbQuery(
         `SELECT e.*, c.title as case_title FROM case_events e
          JOIN cases c ON c.id = e.case_id
-         WHERE c.user_id = ? ORDER BY e.created_at DESC LIMIT 8`
-      )
-      .all(uid);
+         WHERE c.user_id = ? ORDER BY e.created_at DESC LIMIT 8`,
+        [uid]
+      )) as Array<Record<string, unknown>>;
 
-    res.json({
-      stats: {
-        activeCasesCount: activeCases.length,
-        savedDocumentsCount: documentsCount,
-        pendingTasksCount: (tasks as Array<{ status: string }>).filter((t) => t.status === 'pending').length,
-        confirmedRemindersCount: (reminders as Array<{ user_confirmed: number }>).filter((r) => r.user_confirmed === 1).length,
-        draftsAwaitingCount: draftsAwaiting,
-      },
-      activeCases: activeCases.slice(0, 4),
-      tasks,
-      reminders,
-      recentEvents,
-    });
+      res.json({
+        stats: {
+          activeCasesCount: activeCases.length,
+          savedDocumentsCount: documentsCount,
+          pendingTasksCount: (tasks as Array<{ status: string }>).filter((t) => t.status === 'pending').length,
+          confirmedRemindersCount: (reminders as Array<{ user_confirmed: number }>).filter((r) => Number(r.user_confirmed) === 1).length,
+          draftsAwaitingCount: draftsAwaiting,
+        },
+        activeCases: activeCases.slice(0, 4),
+        tasks,
+        reminders,
+        recentEvents,
+      });
+    } catch (err) {
+      console.error('[Dashboard Error]', err);
+      res.status(500).json({ error: 'Unable to load dashboard data.' });
+    }
   });
 
   // --- ASK AAGAHI (CITIZEN HELP DESK) ---
-  app.get('/api/conversations', authMiddleware, (req: AuthRequest, res) => {
-    const rows = db
-      .prepare('SELECT * FROM conversations WHERE user_id = ? ORDER BY updated_at DESC')
-      .all(req.user!.id);
-    res.json({ conversations: rows });
+  app.get('/api/conversations', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const rows = await dbQuery('SELECT * FROM conversations WHERE user_id = ? ORDER BY updated_at DESC', [req.user!.id]);
+      res.json({ conversations: rows });
+    } catch (err) {
+      console.error('[Conversations Error]', err);
+      res.json({ conversations: [] });
+    }
   });
 
-  app.get('/api/conversations/:id/messages', authMiddleware, (req: AuthRequest, res) => {
-    const conv = db.prepare('SELECT * FROM conversations WHERE id = ? AND user_id = ?').get(req.params.id, req.user!.id);
-    if (!conv) {
-      res.status(404).json({ error: 'Conversation not found.' });
-      return;
+  app.get('/api/conversations/:id/messages', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const conv = await dbQueryOne('SELECT * FROM conversations WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id]);
+      if (!conv) {
+        res.status(404).json({ error: 'Conversation not found.' });
+        return;
+      }
+      const msgs = (await dbQuery('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC', [req.params.id])) as Array<Record<string, unknown>>;
+      res.json({
+        conversation: conv,
+        messages: msgs.map((m) => ({
+          id: m.id,
+          conversationId: m.conversation_id,
+          role: m.role,
+          content: m.content,
+          structured: m.structured_json ? JSON.parse(String(m.structured_json)) : null,
+          createdAt: m.created_at,
+        })),
+      });
+    } catch (err) {
+      console.error('[Conversation Messages Error]', err);
+      res.status(500).json({ error: 'Unable to load messages.' });
     }
-    const msgs = db
-      .prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC')
-      .all(req.params.id) as Array<Record<string, unknown>>;
-    res.json({
-      conversation: conv,
-      messages: msgs.map((m) => ({
-        id: m.id,
-        conversationId: m.conversation_id,
-        role: m.role,
-        content: m.content,
-        structured: m.structured_json ? JSON.parse(String(m.structured_json)) : null,
-        createdAt: m.created_at,
-      })),
-    });
   });
 
   app.post('/api/ask', authMiddleware, aiRateLimiter, async (req: AuthRequest, res) => {
@@ -977,7 +988,7 @@ async function sendBrevoOtpEmail(
       let isNewConv = false;
 
       if (convId) {
-        const owned = db.prepare('SELECT id FROM conversations WHERE id = ? AND user_id = ?').get(convId, uid);
+        const owned = await dbQueryOne('SELECT id FROM conversations WHERE id = ? AND user_id = ?', [convId, uid]);
         if (!owned) {
           res.status(404).json({ error: 'Conversation not found.' });
           return;
@@ -990,9 +1001,7 @@ async function sendBrevoOtpEmail(
       let attachedDocName: string | undefined;
       let attachedDocText: string | undefined;
       if (documentId) {
-        const docRow = db
-          .prepare('SELECT original_name, doc_type, raw_extracted_text FROM documents WHERE id = ? AND user_id = ?')
-          .get(String(documentId), uid) as { original_name: string; doc_type: string; raw_extracted_text: string } | undefined;
+        const docRow = (await dbQueryOne('SELECT original_name, doc_type, raw_extracted_text FROM documents WHERE id = ? AND user_id = ?', [String(documentId), uid])) as { original_name: string; doc_type: string; raw_extracted_text: string } | undefined;
         if (!docRow) {
           res.status(403).json({ error: 'Attached document does not belong to your account.' });
           return;
@@ -1003,9 +1012,7 @@ async function sendBrevoOtpEmail(
 
       const history = isNewConv
         ? []
-        : (db
-            .prepare('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY created_at ASC')
-            .all(convId) as Array<{ role: string; content: string }>);
+        : ((await dbQuery('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY created_at ASC', [convId])) as Array<{ role: string; content: string }>);
 
       const structured = await runCitizenHelpDesk({
         message: cleanMessage,
@@ -1019,47 +1026,39 @@ async function sendBrevoOtpEmail(
       const now = new Date().toISOString();
       const assistantNow = new Date(Date.now() + 1).toISOString();
       if (isNewConv) {
-        db.prepare(
+        await dbRun(
           `INSERT INTO conversations (id, user_id, case_id, title, language, category, jurisdiction, is_demo, created_at, updated_at)
-           VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`
-        ).run(
-          convId,
-          uid,
-          cleanMessage.slice(0, 64),
-          lang,
-          structured.category || 'General',
-          String(jurisdiction || 'Not specified'),
-          req.user!.is_demo,
-          now,
-          assistantNow
+           VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            convId,
+            uid,
+            cleanMessage.slice(0, 64),
+            lang,
+            structured.category || 'General',
+            String(jurisdiction || 'Not specified'),
+            req.user!.is_demo ? 1 : 0,
+            now,
+            assistantNow,
+          ]
         );
       } else {
-        db.prepare('UPDATE conversations SET category = ?, jurisdiction = ?, updated_at = ? WHERE id = ?').run(
-          structured.category || 'General',
-          String(jurisdiction || 'Not specified'),
-          assistantNow,
-          convId
+        await dbRun(
+          'UPDATE conversations SET category = ?, jurisdiction = ?, updated_at = ? WHERE id = ?',
+          [structured.category || 'General', String(jurisdiction || 'Not specified'), assistantNow, convId]
         );
       }
 
       const userMsgId = newId('msg');
-      db.prepare('INSERT INTO messages (id, conversation_id, role, content, structured_json, created_at) VALUES (?, ?, ?, ?, NULL, ?)').run(
-        userMsgId,
-        convId,
-        'user',
-        cleanMessage,
-        now
+      await dbRun(
+        'INSERT INTO messages (id, conversation_id, role, content, structured_json, created_at) VALUES (?, ?, ?, ?, NULL, ?)',
+        [userMsgId, convId, 'user', cleanMessage, now]
       );
 
       const assistantMsgId = newId('msg');
       const summaryText = `${structured.whatIUnderstood}\n\n${structured.whatItMayMean}`;
-      db.prepare('INSERT INTO messages (id, conversation_id, role, content, structured_json, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-        assistantMsgId,
-        convId,
-        'assistant',
-        summaryText,
-        JSON.stringify(structured),
-        assistantNow
+      await dbRun(
+        'INSERT INTO messages (id, conversation_id, role, content, structured_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [assistantMsgId, convId, 'assistant', summaryText, JSON.stringify(structured), assistantNow]
       );
 
       res.json({
@@ -1679,29 +1678,61 @@ async function sendBrevoOtpEmail(
   });
 
   // --- VERIFIED LEGAL RESEARCH ---
-  app.get('/api/research/sources', authMiddleware, (_req, res) => {
-    const rows = db.prepare('SELECT * FROM legal_sources WHERE active = 1 ORDER BY jurisdiction ASC, title ASC').all() as Array<Record<string, unknown>>;
+  app.get('/api/research/sources', authMiddleware, async (_req, res) => {
+    try {
+      const rows = (await dbQuery('SELECT * FROM legal_sources WHERE active = 1 ORDER BY jurisdiction ASC, title ASC')) as Array<Record<string, unknown>>;
+      if (rows && rows.length > 0) {
+        res.json({
+          sources: rows.map((r) => ({
+            id: r.id,
+            title: r.title,
+            issuingAuthority: r.issuing_authority,
+            officialUrl: r.official_url,
+            jurisdiction: r.jurisdiction,
+            province: r.province || '',
+            sourceType: r.source_type,
+            topic: r.topic,
+            category: r.category || '',
+            publicationDate: r.publication_date,
+            effectiveDate: r.effective_date,
+            amendmentStatus: r.amendment_status,
+            lastCheckedDate: r.last_checked_date,
+            reviewStatus: r.review_status,
+            summary: r.summary,
+            keyProvisions: r.key_provisions,
+            sourceProvenance: r.source_provenance || '',
+            version: r.version,
+            active: Boolean(r.active),
+          })),
+        });
+        return;
+      }
+    } catch (err) {
+      console.warn('[Research Sources Error]', err);
+    }
+
+    // Direct fallback from PAKISTAN_LEGAL_CORPUS so 0 Qawaneen is never shown
     res.json({
-      sources: rows.map((r) => ({
-        id: r.id,
-        title: r.title,
-        issuingAuthority: r.issuing_authority,
-        officialUrl: r.official_url,
-        jurisdiction: r.jurisdiction,
-        province: r.province || '',
-        sourceType: r.source_type,
-        topic: r.topic,
-        category: r.category || '',
-        publicationDate: r.publication_date,
-        effectiveDate: r.effective_date,
-        amendmentStatus: r.amendment_status,
-        lastCheckedDate: r.last_checked_date,
-        reviewStatus: r.review_status,
-        summary: r.summary,
-        keyProvisions: r.key_provisions,
-        sourceProvenance: r.source_provenance || '',
-        version: r.version,
-        active: Boolean(r.active),
+      sources: PAKISTAN_LEGAL_CORPUS.map((c) => ({
+        id: c.id,
+        title: c.title,
+        issuingAuthority: c.issuingAuthority,
+        officialUrl: c.officialUrl,
+        jurisdiction: c.jurisdiction,
+        province: c.province || '',
+        sourceType: c.sourceType,
+        topic: c.topic,
+        category: c.category || '',
+        publicationDate: c.publicationDate,
+        effectiveDate: c.effectiveDate,
+        amendmentStatus: c.amendmentStatus,
+        lastCheckedDate: c.lastCheckedDate,
+        reviewStatus: c.reviewStatus,
+        summary: c.summary,
+        keyProvisions: c.keyProvisions,
+        sourceProvenance: c.sourceProvenance || '',
+        version: c.version,
+        active: true,
       })),
     });
   });
@@ -1772,78 +1803,98 @@ async function sendBrevoOtpEmail(
     });
   });
 
-  app.post('/api/research/saved', authMiddleware, (req: AuthRequest, res) => {
-    const { question, jurisdiction, answer, citations, caseId } = req.body ?? {};
-    if (!question || !answer) {
-      res.status(400).json({ error: 'Question and research answer are required to save a report.' });
-      return;
-    }
-    if (caseId) {
-      const owned = db.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').get(String(caseId), req.user!.id);
-      if (!owned) {
-        res.status(403).json({ error: 'Target case does not belong to your account.' });
+  app.post('/api/research/saved', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const { question, jurisdiction, answer, citations, caseId } = req.body ?? {};
+      if (!question || !answer) {
+        res.status(400).json({ error: 'Question and research answer are required to save a report.' });
         return;
       }
-    }
-    const id = newId('res');
-    const now = new Date().toISOString();
-    db.prepare(
-      `INSERT INTO saved_research (id, user_id, case_id, question, jurisdiction, answer_json, citations_json, is_demo, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      id,
-      req.user!.id,
-      caseId || null,
-      String(question).trim(),
-      String(jurisdiction || 'Pakistan'),
-      JSON.stringify(answer),
-      JSON.stringify(Array.isArray(citations) ? citations : []),
-      req.user!.is_demo,
-      now
-    );
-    if (caseId) {
-      db.prepare('INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-        newId('evt'),
-        String(caseId),
-        'research_saved',
-        `Saved Research: ${String(question).slice(0, 60)}`,
-        `Jurisdiction: ${String(jurisdiction || 'Pakistan')}`,
-        now.slice(0, 10),
-        now
+      if (caseId) {
+        const owned = await dbQueryOne('SELECT id FROM cases WHERE id = ? AND user_id = ?', [String(caseId), req.user!.id]);
+        if (!owned) {
+          res.status(403).json({ error: 'Target case does not belong to your account.' });
+          return;
+        }
+      }
+      const id = newId('res');
+      const now = new Date().toISOString();
+      await dbRun(
+        `INSERT INTO saved_research (id, user_id, case_id, question, jurisdiction, answer_json, citations_json, is_demo, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          id,
+          req.user!.id,
+          caseId || null,
+          String(question).trim(),
+          String(jurisdiction || 'Pakistan'),
+          JSON.stringify(answer),
+          JSON.stringify(Array.isArray(citations) ? citations : []),
+          req.user!.is_demo ? 1 : 0,
+          now,
+        ]
       );
+      if (caseId) {
+        await dbRun(
+          'INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [
+            newId('evt'),
+            String(caseId),
+            'research_saved',
+            `Saved Research: ${String(question).slice(0, 60)}`,
+            `Jurisdiction: ${String(jurisdiction || 'Pakistan')}`,
+            now.slice(0, 10),
+            now,
+          ]
+        );
+      }
+      res.status(201).json({ id });
+    } catch (err) {
+      console.error('[Save Research Error]', err);
+      res.status(500).json({ error: 'Unable to save research.' });
     }
-    res.status(201).json({ id });
   });
 
-  app.delete('/api/research/saved/:id', authMiddleware, (req: AuthRequest, res) => {
-    const existing = db.prepare('SELECT id FROM saved_research WHERE id = ? AND user_id = ?').get(req.params.id, req.user!.id);
-    if (!existing) {
-      res.status(404).json({ error: 'Saved research report not found.' });
-      return;
+  app.delete('/api/research/saved/:id', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const existing = await dbQueryOne('SELECT id FROM saved_research WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id]);
+      if (!existing) {
+        res.status(404).json({ error: 'Saved research report not found.' });
+        return;
+      }
+      await dbRun('DELETE FROM saved_research WHERE id = ?', [req.params.id]);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[Delete Research Error]', err);
+      res.status(500).json({ error: 'Unable to delete research.' });
     }
-    db.prepare('DELETE FROM saved_research WHERE id = ?').run(req.params.id);
-    res.json({ ok: true });
   });
 
-  app.post('/api/research/report', authMiddleware, (req: AuthRequest, res) => {
-    const { module, referenceId, reason } = req.body ?? {};
-    if (!reason || !String(reason).trim()) {
-      res.status(400).json({ error: 'Please describe the issue or inaccuracy.' });
-      return;
+  app.post('/api/research/report', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const { module, referenceId, reason } = req.body ?? {};
+      if (!reason || !String(reason).trim()) {
+        res.status(400).json({ error: 'Please describe the issue or inaccuracy.' });
+        return;
+      }
+      await dbRun(
+        'INSERT INTO reported_content (id, user_id, module, reference_id, reason, status, admin_notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          newId('rep'),
+          req.user!.id,
+          String(module || 'legal_research'),
+          String(referenceId || 'general'),
+          String(reason).trim(),
+          'open',
+          '',
+          new Date().toISOString(),
+        ]
+      );
+      res.status(201).json({ ok: true });
+    } catch (err) {
+      console.error('[Report Content Error]', err);
+      res.status(500).json({ error: 'Unable to report content.' });
     }
-    db.prepare(
-      'INSERT INTO reported_content (id, user_id, module, reference_id, reason, status, admin_notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(
-      newId('rep'),
-      req.user!.id,
-      String(module || 'legal_research'),
-      String(referenceId || 'general'),
-      String(reason).trim(),
-      'open',
-      '',
-      new Date().toISOString()
-    );
-    res.status(201).json({ ok: true });
   });
 
   // --- GOVERNMENT SERVICES NAVIGATOR ---
@@ -2274,25 +2325,30 @@ async function sendBrevoOtpEmail(
   });
 
   // --- DRAFTS ---
-  app.get('/api/drafts', authMiddleware, (req: AuthRequest, res) => {
-    const rows = db.prepare('SELECT * FROM drafts WHERE user_id = ? ORDER BY updated_at DESC').all(req.user!.id) as Array<Record<string, unknown>>;
-    res.json({
-      drafts: rows.map((r) => ({
-        id: r.id,
-        userId: r.user_id,
-        caseId: r.case_id,
-        title: r.title,
-        draftType: r.draft_type,
-        language: r.language,
-        content: r.content,
-        uncertainHighlights: JSON.parse(String(r.uncertain_highlights_json || '[]')),
-        reviewChecklist: JSON.parse(String(r.review_checklist_json || '[]')),
-        status: r.status,
-        isDemo: Boolean(r.is_demo),
-        createdAt: r.created_at,
-        updatedAt: r.updated_at,
-      })),
-    });
+  app.get('/api/drafts', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const rows = (await dbQuery('SELECT * FROM drafts WHERE user_id = ? ORDER BY updated_at DESC', [req.user!.id])) as Array<Record<string, unknown>>;
+      res.json({
+        drafts: rows.map((r) => ({
+          id: r.id,
+          userId: r.user_id,
+          caseId: r.case_id,
+          title: r.title,
+          draftType: r.draft_type,
+          language: r.language,
+          content: r.content,
+          uncertainHighlights: typeof r.uncertain_highlights_json === 'string' ? JSON.parse(r.uncertain_highlights_json || '[]') : (r.uncertain_highlights_json || []),
+          reviewChecklist: typeof r.review_checklist_json === 'string' ? JSON.parse(r.review_checklist_json || '[]') : (r.review_checklist_json || []),
+          status: r.status,
+          isDemo: Boolean(r.is_demo),
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+        })),
+      });
+    } catch (err) {
+      console.error('[Get Drafts Error]', err);
+      res.status(500).json({ error: 'Unable to fetch drafts.' });
+    }
   });
 
   app.post('/api/drafts/generate', authMiddleware, aiRateLimiter, async (req: AuthRequest, res) => {
@@ -2304,7 +2360,7 @@ async function sendBrevoOtpEmail(
       }
       let caseTitle: string | undefined;
       if (caseId) {
-        const c = db.prepare('SELECT title FROM cases WHERE id = ? AND user_id = ?').get(String(caseId), req.user!.id) as { title: string } | undefined;
+        const c = (await dbQueryOne('SELECT title FROM cases WHERE id = ? AND user_id = ?', [String(caseId), req.user!.id])) as { title: string } | undefined;
         if (!c) {
           res.status(403).json({ error: 'Selected case does not belong to your account.' });
           return;
@@ -2323,31 +2379,30 @@ async function sendBrevoOtpEmail(
 
       const id = newId('drf');
       const now = new Date().toISOString();
-      db.prepare(
+      await dbRun(
         `INSERT INTO drafts (
           id, user_id, case_id, title, draft_type, language, content,
           uncertain_highlights_json, review_checklist_json, status, is_demo, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)`
-      ).run(
-        id,
-        req.user!.id,
-        caseId || null,
-        generated.title,
-        String(draftType),
-        lang,
-        generated.content,
-        JSON.stringify(generated.uncertainHighlights || []),
-        JSON.stringify(generated.reviewChecklist || []),
-        req.user!.is_demo,
-        now,
-        now
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?)`,
+        [
+          id,
+          req.user!.id,
+          caseId || null,
+          generated.title,
+          String(draftType),
+          lang,
+          generated.content,
+          JSON.stringify(generated.uncertainHighlights || []),
+          JSON.stringify(generated.reviewChecklist || []),
+          req.user!.is_demo ? 1 : 0,
+          now,
+          now,
+        ]
       );
 
-      db.prepare('INSERT INTO draft_versions (id, draft_id, version_num, content, created_at) VALUES (?, ?, 1, ?, ?)').run(
-        newId('drv'),
-        id,
-        generated.content,
-        now
+      await dbRun(
+        'INSERT INTO draft_versions (id, draft_id, version_num, content, created_at) VALUES (?, ?, 1, ?, ?)',
+        [newId('drv'), id, generated.content, now]
       );
 
       res.status(201).json({
@@ -2373,70 +2428,79 @@ async function sendBrevoOtpEmail(
     }
   });
 
-  app.put('/api/drafts/:id', authMiddleware, (req: AuthRequest, res) => {
-    const d = db.prepare('SELECT * FROM drafts WHERE id = ? AND user_id = ?').get(req.params.id, req.user!.id) as Record<string, unknown> | undefined;
-    if (!d) {
-      res.status(404).json({ error: 'Draft not found.' });
-      return;
+  app.put('/api/drafts/:id', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const d = (await dbQueryOne('SELECT * FROM drafts WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id])) as Record<string, unknown> | undefined;
+      if (!d) {
+        res.status(404).json({ error: 'Draft not found.' });
+        return;
+      }
+      const { title, content, status } = req.body ?? {};
+      const now = new Date().toISOString();
+      const nextTitle = title ? String(title).trim() : String(d.title);
+      const nextContent = content !== undefined ? String(content) : String(d.content);
+      const nextStatus = status && ['draft', 'ready_for_review', 'lawyer_reviewed'].includes(String(status)) ? String(status) : String(d.status);
+      await dbRun(
+        'UPDATE drafts SET title = ?, content = ?, status = ?, updated_at = ? WHERE id = ?',
+        [nextTitle, nextContent, nextStatus, now, req.params.id]
+      );
+      const maxV = (await dbQueryOne('SELECT MAX(version_num) as mv FROM draft_versions WHERE draft_id = ?', [req.params.id])) as { mv: number | null } | undefined;
+      await dbRun(
+        'INSERT INTO draft_versions (id, draft_id, version_num, content, created_at) VALUES (?, ?, ?, ?, ?)',
+        [newId('drv'), req.params.id, Number(maxV?.mv || 0) + 1, nextContent, now]
+      );
+      res.json({
+        ok: true,
+        draft: {
+          id: req.params.id,
+          title: nextTitle,
+          content: nextContent,
+          status: nextStatus,
+          updatedAt: now,
+        },
+      });
+    } catch (err) {
+      console.error('[Update Draft Error]', err);
+      res.status(500).json({ error: 'Unable to update draft.' });
     }
-    const { title, content, status } = req.body ?? {};
-    const now = new Date().toISOString();
-    const nextTitle = title ? String(title).trim() : String(d.title);
-    const nextContent = content !== undefined ? String(content) : String(d.content);
-    const nextStatus = status && ['draft', 'ready_for_review', 'lawyer_reviewed'].includes(String(status)) ? String(status) : String(d.status);
-    db.prepare('UPDATE drafts SET title = ?, content = ?, status = ?, updated_at = ? WHERE id = ?').run(
-      nextTitle,
-      nextContent,
-      nextStatus,
-      now,
-      req.params.id
-    );
-    const maxV = db.prepare('SELECT MAX(version_num) as mv FROM draft_versions WHERE draft_id = ?').get(req.params.id) as { mv: number | null };
-    db.prepare('INSERT INTO draft_versions (id, draft_id, version_num, content, created_at) VALUES (?, ?, ?, ?, ?)').run(
-      newId('drv'),
-      req.params.id,
-      (maxV?.mv || 0) + 1,
-      nextContent,
-      now
-    );
-    res.json({
-      ok: true,
-      draft: {
-        id: req.params.id,
-        title: nextTitle,
-        content: nextContent,
-        status: nextStatus,
-        updatedAt: now,
-      },
-    });
   });
 
-  app.delete('/api/drafts/:id', authMiddleware, (req: AuthRequest, res) => {
-    const d = db.prepare('SELECT id FROM drafts WHERE id = ? AND user_id = ?').get(req.params.id, req.user!.id);
-    if (!d) {
-      res.status(404).json({ error: 'Draft not found.' });
-      return;
+  app.delete('/api/drafts/:id', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const d = await dbQueryOne('SELECT id FROM drafts WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id]);
+      if (!d) {
+        res.status(404).json({ error: 'Draft not found.' });
+        return;
+      }
+      await dbRun('DELETE FROM drafts WHERE id = ?', [req.params.id]);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[Delete Draft Error]', err);
+      res.status(500).json({ error: 'Unable to delete draft.' });
     }
-    db.prepare('DELETE FROM drafts WHERE id = ?').run(req.params.id);
-    res.json({ ok: true });
   });
 
-  app.get('/api/drafts/:id/versions', authMiddleware, (req: AuthRequest, res) => {
-    const d = db.prepare('SELECT id FROM drafts WHERE id = ? AND user_id = ?').get(req.params.id, req.user!.id);
-    if (!d) {
-      res.status(404).json({ error: 'Draft not found.' });
-      return;
+  app.get('/api/drafts/:id/versions', authMiddleware, async (req: AuthRequest, res) => {
+    try {
+      const d = await dbQueryOne('SELECT id FROM drafts WHERE id = ? AND user_id = ?', [req.params.id, req.user!.id]);
+      if (!d) {
+        res.status(404).json({ error: 'Draft not found.' });
+        return;
+      }
+      const versions = (await dbQuery('SELECT * FROM draft_versions WHERE draft_id = ? ORDER BY version_num DESC', [req.params.id])) as Array<Record<string, unknown>>;
+      res.json({
+        versions: versions.map((v) => ({
+          id: v.id,
+          draftId: v.draft_id,
+          versionNum: v.version_num,
+          content: v.content,
+          createdAt: v.created_at,
+        })),
+      });
+    } catch (err) {
+      console.error('[Draft Versions Error]', err);
+      res.status(500).json({ error: 'Unable to fetch draft versions.' });
     }
-    const versions = db.prepare('SELECT * FROM draft_versions WHERE draft_id = ? ORDER BY version_num DESC').all(req.params.id) as Array<Record<string, unknown>>;
-    res.json({
-      versions: versions.map((v) => ({
-        id: v.id,
-        draftId: v.draft_id,
-        versionNum: v.version_num,
-        content: v.content,
-        createdAt: v.created_at,
-      })),
-    });
   });
 
   // --- REMINDERS ---
@@ -2742,15 +2806,33 @@ async function sendBrevoOtpEmail(
         res.status(400).json({ error: 'Explicit sharing consent is required before sending case information to a lawyer.' });
         return;
       }
-      const ownedCase = await dbQueryOne('SELECT id FROM cases WHERE id = ? AND user_id = ?', [caseId, req.user!.id]);
-      if (!ownedCase) {
-        res.status(403).json({ error: 'Selected case does not belong to you.' });
-        return;
-      }
-      const lawyerExists = await dbQueryOne('SELECT id FROM lawyer_profiles WHERE id = ?', [String(lawyerProfileId || '')]);
+      const lawyerExists = (await dbQueryOne('SELECT id, full_name FROM lawyer_profiles WHERE id = ?', [String(lawyerProfileId || '')])) as { id: string; full_name?: string } | undefined;
       if (!lawyerExists) {
         res.status(404).json({ error: 'Selected lawyer profile not found.' });
         return;
+      }
+
+      let finalCaseId = caseId ? String(caseId).trim() : '';
+      if (!finalCaseId || finalCaseId === 'new') {
+        finalCaseId = newId('cas');
+        const autoTitle = lawyerExists.full_name ? `Consultation with ${lawyerExists.full_name}` : 'General Legal Consultation';
+        const now = new Date().toISOString();
+        await dbRun(
+          `INSERT INTO cases (id, user_id, title, category, jurisdiction, status, description, created_at, updated_at)
+           VALUES (?, ?, ?, 'Legal Consultation', ?, 'Active', ?, ?, ?)`,
+          [finalCaseId, req.user!.id, autoTitle, req.user!.province || 'Federal', citizenNote ? String(citizenNote).slice(0, 200) : 'Direct legal review consultation', now, now]
+        );
+      } else {
+        const ownedCase = await dbQueryOne('SELECT id FROM cases WHERE id = ? AND user_id = ?', [finalCaseId, req.user!.id]);
+        if (!ownedCase) {
+          finalCaseId = newId('cas');
+          const now = new Date().toISOString();
+          await dbRun(
+            `INSERT INTO cases (id, user_id, title, category, jurisdiction, status, description, created_at, updated_at)
+             VALUES (?, ?, 'Legal Consultation Review', 'Legal Consultation', ?, 'Active', ?, ?, ?)`,
+            [finalCaseId, req.user!.id, req.user!.province || 'Federal', citizenNote ? String(citizenNote).slice(0, 200) : 'Direct legal review consultation', now, now]
+          );
+        }
       }
 
       const docIds: string[] = [];
@@ -2775,14 +2857,14 @@ async function sendBrevoOtpEmail(
           id, citizen_id, lawyer_profile_id, case_id, shared_doc_ids_json, shared_draft_ids_json,
           consent_granted, consent_timestamp, citizen_note, status, lawyer_notes, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, 'pending', '', ?, ?)`,
-        [id, req.user!.id, String(lawyerProfileId), String(caseId), JSON.stringify(docIds), JSON.stringify(draftIds), now, String(citizenNote || ''), now, now]
+        [id, req.user!.id, String(lawyerProfileId), finalCaseId, JSON.stringify(docIds), JSON.stringify(draftIds), now, String(citizenNote || ''), now, now]
       );
 
       await dbRun(
         'INSERT INTO case_events (id, case_id, event_type, title, details, event_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
         [
           newId('evt'),
-          String(caseId),
+          finalCaseId,
           'lawyer_requested',
           'Consultation Requested with Explicit Consent',
           `Shared ${docIds.length} document(s) and ${draftIds.length} draft(s).`,
@@ -2792,7 +2874,7 @@ async function sendBrevoOtpEmail(
       );
 
       logAudit(req.user!.id, req.user!.role, 'consultation_requested', 'consultation_request', id, `Consented ${docIds.length} docs`);
-      res.status(201).json({ id });
+      res.status(201).json({ id, caseId: finalCaseId });
     } catch (err) {
       console.error('[Post Consultation Error]', err);
       res.status(500).json({ error: 'Unable to create consultation request.' });
@@ -2985,62 +3067,76 @@ async function sendBrevoOtpEmail(
     }
   });
 
-  app.post('/api/admin/sources', authMiddleware, requireRole('admin'), requireRealAdmin, (req: AuthRequest, res) => {
-    const { title, issuingAuthority, officialUrl, jurisdiction, province, category, topic, reviewStatus, summary, keyProvisions, documentContent, sourceProvenance } = req.body ?? {};
-    if (!title || !officialUrl || !jurisdiction) {
-      res.status(400).json({ error: 'Title, official URL, and jurisdiction are required.' });
-      return;
+  app.post('/api/admin/sources', authMiddleware, requireRole('admin'), requireRealAdmin, async (req: AuthRequest, res) => {
+    try {
+      const { title, issuingAuthority, officialUrl, jurisdiction, province, category, topic, reviewStatus, summary, keyProvisions, documentContent, sourceProvenance } = req.body ?? {};
+      if (!title || !officialUrl || !jurisdiction) {
+        res.status(400).json({ error: 'Title, official URL, and jurisdiction are required.' });
+        return;
+      }
+      const id = newId('src');
+      const today = new Date().toISOString().slice(0, 10);
+      await dbRun(
+        `INSERT INTO legal_sources (
+          id, title, issuing_authority, official_url, jurisdiction, province, source_type, topic, category,
+          publication_date, effective_date, amendment_status, last_checked_date, review_status,
+          summary, key_provisions, document_content, source_provenance, version, active
+        ) VALUES (?, ?, ?, ?, ?, ?, 'Official Legislation', ?, ?, ?, ?, 'Added by Admin Steward', ?, ?, ?, ?, ?, ?, '1.0', 1)`,
+        [
+          id,
+          String(title).trim(),
+          String(issuingAuthority || 'Official Authority'),
+          String(officialUrl).trim(),
+          String(jurisdiction),
+          String(province || jurisdiction),
+          String(topic || 'General'),
+          String(category || topic || 'General Legislation'),
+          today,
+          today,
+          today,
+          String(reviewStatus || 'under_review'),
+          String(summary || ''),
+          String(keyProvisions || ''),
+          String(documentContent || ''),
+          String(sourceProvenance || 'Admin Knowledge Steward Ingestion'),
+        ]
+      );
+      const chunkCount = rebuildSourceChunks(id);
+      logAudit(req.user!.id, 'admin', 'legal_source_added', 'legal_source', id, `${String(title)} (${chunkCount} chunks indexed)`);
+      res.status(201).json({ id, chunksIndexed: chunkCount });
+    } catch (err) {
+      console.error('[Admin Add Source Error]', err);
+      res.status(500).json({ error: 'Unable to add legal source.' });
     }
-    const id = newId('src');
-    const today = new Date().toISOString().slice(0, 10);
-    db.prepare(
-      `INSERT INTO legal_sources (
-        id, title, issuing_authority, official_url, jurisdiction, province, source_type, topic, category,
-        publication_date, effective_date, amendment_status, last_checked_date, review_status,
-        summary, key_provisions, document_content, source_provenance, version, active
-      ) VALUES (?, ?, ?, ?, ?, ?, 'Official Legislation', ?, ?, ?, ?, 'Added by Admin Steward', ?, ?, ?, ?, ?, ?, '1.0', 1)`
-    ).run(
-      id,
-      String(title).trim(),
-      String(issuingAuthority || 'Official Authority'),
-      String(officialUrl).trim(),
-      String(jurisdiction),
-      String(province || jurisdiction),
-      String(topic || 'General'),
-      String(category || topic || 'General Legislation'),
-      today,
-      today,
-      today,
-      String(reviewStatus || 'under_review'),
-      String(summary || ''),
-      String(keyProvisions || ''),
-      String(documentContent || ''),
-      String(sourceProvenance || 'Admin Knowledge Steward Ingestion')
-    );
-    const chunkCount = rebuildSourceChunks(id);
-    logAudit(req.user!.id, 'admin', 'legal_source_added', 'legal_source', id, `${String(title)} (${chunkCount} chunks indexed)`);
-    res.status(201).json({ id, chunksIndexed: chunkCount });
   });
 
-  app.patch('/api/admin/sources/:id', authMiddleware, requireRole('admin'), requireRealAdmin, (req: AuthRequest, res) => {
-    const targetId = String(req.params.id);
-    const { reviewStatus, active } = req.body ?? {};
-    const existing = db.prepare('SELECT * FROM legal_sources WHERE id = ?').get(targetId) as Record<string, unknown> | undefined;
-    if (!existing) {
-      res.status(404).json({ error: 'Source not found.' });
-      return;
+  app.patch('/api/admin/sources/:id', authMiddleware, requireRole('admin'), requireRealAdmin, async (req: AuthRequest, res) => {
+    try {
+      const targetId = String(req.params.id);
+      const { reviewStatus, active } = req.body ?? {};
+      const existing = (await dbQueryOne('SELECT * FROM legal_sources WHERE id = ?', [targetId])) as Record<string, unknown> | undefined;
+      if (!existing) {
+        res.status(404).json({ error: 'Source not found.' });
+        return;
+      }
+      const validStatuses = new Set(['official', 'secondary', 'under_review', 'not_verified', 'superseded', 'unavailable', 'archived']);
+      const nextStatus = reviewStatus && validStatuses.has(String(reviewStatus)) ? String(reviewStatus) : String(existing.review_status);
+      await dbRun(
+        'UPDATE legal_sources SET review_status = ?, active = ?, last_checked_date = ? WHERE id = ?',
+        [
+          nextStatus,
+          active !== undefined ? (active ? 1 : 0) : Number(existing.active),
+          new Date().toISOString().slice(0, 10),
+          targetId,
+        ]
+      );
+      rebuildSourceChunks(targetId);
+      logAudit(req.user!.id, 'admin', 'legal_source_updated', 'legal_source', targetId, `Status=${nextStatus}`);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[Admin Update Source Error]', err);
+      res.status(500).json({ error: 'Unable to update legal source.' });
     }
-    const validStatuses = new Set(['official', 'secondary', 'under_review', 'not_verified', 'superseded', 'unavailable', 'archived']);
-    const nextStatus = reviewStatus && validStatuses.has(String(reviewStatus)) ? String(reviewStatus) : String(existing.review_status);
-    db.prepare('UPDATE legal_sources SET review_status = ?, active = ?, last_checked_date = ? WHERE id = ?').run(
-      nextStatus,
-      active !== undefined ? (active ? 1 : 0) : Number(existing.active),
-      new Date().toISOString().slice(0, 10),
-      targetId
-    );
-    rebuildSourceChunks(targetId);
-    logAudit(req.user!.id, 'admin', 'legal_source_updated', 'legal_source', targetId, `Status=${nextStatus}`);
-    res.json({ ok: true });
   });
 
   app.patch('/api/admin/services/:id', authMiddleware, requireRole('admin'), requireRealAdmin, async (req: AuthRequest, res) => {
@@ -3069,16 +3165,20 @@ async function sendBrevoOtpEmail(
     }
   });
 
-  app.patch('/api/admin/reports/:id', authMiddleware, requireRole('admin'), requireRealAdmin, (req: AuthRequest, res) => {
-    const targetId = String(req.params.id);
-    const { status, adminNotes } = req.body ?? {};
-    db.prepare('UPDATE reported_content SET status = ?, admin_notes = ? WHERE id = ?').run(
-      String(status || 'reviewed'),
-      String(adminNotes || ''),
-      targetId
-    );
-    logAudit(req.user!.id, 'admin', 'report_reviewed', 'reported_content', targetId);
-    res.json({ ok: true });
+  app.patch('/api/admin/reports/:id', authMiddleware, requireRole('admin'), requireRealAdmin, async (req: AuthRequest, res) => {
+    try {
+      const targetId = String(req.params.id);
+      const { status, adminNotes } = req.body ?? {};
+      await dbRun(
+        'UPDATE reported_content SET status = ?, admin_notes = ? WHERE id = ?',
+        [String(status || 'reviewed'), String(adminNotes || ''), targetId]
+      );
+      logAudit(req.user!.id, 'admin', 'report_reviewed', 'reported_content', targetId);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('[Admin Review Report Error]', err);
+      res.status(500).json({ error: 'Unable to review report.' });
+    }
   });
 
   // Error handler for Multer / JSON parsing

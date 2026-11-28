@@ -78,16 +78,18 @@ export function LawyersView() {
     setCitizenNote('');
     setConsentChecked(false);
     setErrMsg(null);
+    if (cases.length > 0) {
+      setSelectedCaseId(cases[0].id);
+    } else {
+      setSelectedCaseId('new');
+    }
   };
 
   const handleSubmitRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!targetLawyer) return;
     setErrMsg(null);
-    if (!selectedCaseId) {
-      setErrMsg('Please select or create a case first so the lawyer can review organized facts.');
-      return;
-    }
+    const caseToUse = selectedCaseId || (cases.length > 0 ? cases[0].id : 'new');
     if (!consentChecked) {
       setErrMsg('Explicit consent is mandatory before sharing private case records.');
       return;
@@ -97,7 +99,7 @@ export function LawyersView() {
         method: 'POST',
         body: JSON.stringify({
           lawyerProfileId: targetLawyer.id,
-          caseId: selectedCaseId,
+          caseId: caseToUse,
           sharedDocIds: selectedDocIds,
           sharedDraftIds: selectedDraftIds,
           consentGranted: true,
@@ -305,7 +307,7 @@ export function LawyersView() {
                 onChange={(e) => setSelectedCaseId(e.target.value)}
                 className="w-full rounded-lg border border-[#D4DDD8] px-3 py-2 text-xs"
               >
-                <option value="">Choose a case...</option>
+                <option value="new">+ Create New Consultation Case (Automatic)</option>
                 {cases.map((c) => (
                   <option key={c.id} value={c.id}>{c.title}</option>
                 ))}
