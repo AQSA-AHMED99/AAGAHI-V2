@@ -472,11 +472,12 @@ async function startServer() {
 async function sendBrevoOtpEmail(
   recipientEmail: string,
   recipientName: string,
-  otpCode: string
+  otpCode: string,
+  expiryMinutes: number = 10
 ): Promise<{ sent: boolean; devMode?: boolean }> {
   const apiKey = process.env.BREVO_API_KEY?.trim();
   const senderEmail = process.env.BREVO_SENDER_EMAIL?.trim();
-  const senderName = process.env.BREVO_SENDER_NAME?.trim() || 'AAGAHI Verification';
+  const senderName = process.env.BREVO_SENDER_NAME?.trim() || 'AAGAHI Legal Platform';
 
   if (!apiKey || !senderEmail) {
     console.log(`[AUTH OTP DEV MODE] Brevo credentials not set. Verification OTP for ${recipientEmail}: ${otpCode}`);
@@ -502,12 +503,12 @@ async function sendBrevoOtpEmail(
           <div style="margin: 24px 0; text-align: center;">
             <span style="display: inline-block; font-size: 32px; font-weight: bold; letter-spacing: 6px; color: #075B43; background: #EAF5EF; padding: 12px 28px; border-radius: 8px; border: 1px dashed #075B43;">${otpCode}</span>
           </div>
-          <p style="color: #68766F; font-size: 13px; line-height: 1.5;">This verification code expires in <strong>10 minutes</strong>. Do not share this code with anyone.</p>
+          <p style="color: #68766F; font-size: 13px; line-height: 1.5;">This verification code expires in <strong>${expiryMinutes} minutes</strong>. Do not share this code with anyone.</p>
           <hr style="border: none; border-top: 1px solid #E1E7E4; margin: 20px 0;" />
           <p style="color: #8C9993; font-size: 11px; margin: 0;">AAGAHI — Citizen Legal &amp; Government Assistance Platform for Pakistan</p>
         </div>
       `,
-      textContent: `Your AAGAHI verification code is: ${otpCode}\nValid for 10 minutes. If you did not request this code, please ignore this email.`,
+      textContent: `Your AAGAHI verification code is: ${otpCode}\nValid for ${expiryMinutes} minutes. If you did not request this code, please ignore this email.`,
     }),
   });
 
@@ -542,7 +543,8 @@ async function sendBrevoOtpEmail(
 
     const cleanRole = role === 'lawyer' ? 'lawyer' : 'citizen';
     const otpCode = Math.floor(100000 + crypto.randomInt(900000)).toString();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const expiryMinutes = Math.max(1, Number(process.env.OTP_EXPIRY_MINUTES || 10));
+    const expiresAt = new Date(Date.now() + expiryMinutes * 60 * 1000).toISOString();
     const now = new Date().toISOString();
 
     const payload = {
@@ -568,7 +570,7 @@ async function sendBrevoOtpEmail(
     `).run(cleanEmail, otpCode, expiresAt, JSON.stringify(payload), now);
 
     try {
-      const emailResult = await sendBrevoOtpEmail(cleanEmail, payload.name, otpCode);
+      const emailResult = await sendBrevoOtpEmail(cleanEmail, payload.name, otpCode, expiryMinutes);
       res.json({
         ok: true,
         message: 'A 6-digit verification code has been sent to your email.',
