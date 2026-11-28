@@ -4,7 +4,6 @@ import {
   XCircle,
   Shield,
   ExternalLink,
-  AlertTriangle,
   UserCheck,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
@@ -716,7 +715,6 @@ export function SettingsAndAuthView({
   onToggleLargeText,
   onLanguageChange,
   onProfileUpdated,
-  onAuthSuccess,
   onLogout,
 }: {
   user: UserAccount;
@@ -725,7 +723,7 @@ export function SettingsAndAuthView({
   onToggleLargeText: () => void;
   onLanguageChange: (lang: LanguageMode) => void;
   onProfileUpdated: (user: UserAccount) => void;
-  onAuthSuccess: (token: string, user: UserAccount) => void;
+  onAuthSuccess?: (token: string, user: UserAccount) => void;
   onLogout: () => void;
 }) {
   const [name, setName] = useState(user.name);
@@ -733,34 +731,15 @@ export function SettingsAndAuthView({
   const [city, setCity] = useState(user.city);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [profileErr, setProfileErr] = useState<string | null>(null);
-
-  // Switch to Functional Account / Register / Admin Claim
-  const [authTab, setAuthTab] = useState<'login' | 'register' | 'admin'>('register');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [regName, setRegName] = useState('');
-  const [regRole, setRegRole] = useState<'citizen' | 'lawyer'>('citizen');
-  const [barNo, setBarNo] = useState('');
-  const [adminPasscode, setAdminPasscode] = useState('');
-  const [adminStatus, setAdminStatus] = useState<{ adminClaimed: boolean; envPasscodeConfigured: boolean } | null>(null);
   const [authErr, setAuthErr] = useState<string | null>(null);
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
-  const [regOtpStep, setRegOtpStep] = useState(false);
-  const [regOtpCode, setRegOtpCode] = useState('');
-  const [regDevOtpNotice, setRegDevOtpNotice] = useState<string | null>(null);
-  const [regOtpLoading, setRegOtpLoading] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   useEffect(() => {
     setName(user.name);
     setProvince(user.province);
     setCity(user.city);
   }, [user.id, user.name, user.province, user.city]);
-
-  useEffect(() => {
-    apiFetch<{ adminClaimed: boolean; envPasscodeConfigured: boolean }>('/api/auth/admin-status')
-      .then(setAdminStatus)
-      .catch(() => {});
-  }, []);
 
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -775,64 +754,6 @@ export function SettingsAndAuthView({
       setSavedMsg('Profile preferences updated.');
     } catch (err) {
       setProfileErr(err instanceof Error ? err.message : 'Unable to save profile preferences.');
-    }
-  };
-
-  const handleFunctionalAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthErr(null);
-    setRegDevOtpNotice(null);
-    try {
-      if (authTab === 'login') {
-        const res = await apiFetch<{ token: string; user: UserAccount }>('/api/auth/login', {
-          method: 'POST',
-          body: JSON.stringify({ email, password }),
-        });
-        onAuthSuccess(res.token, res.user);
-      } else if (authTab === 'register') {
-        if (!regOtpStep) {
-          setRegOtpLoading(true);
-          const res = await apiFetch<{ ok: boolean; message: string; devOtp?: string }>('/api/auth/request-otp', {
-            method: 'POST',
-            body: JSON.stringify({
-              email,
-              name: regName,
-              password,
-              role: regRole,
-              province,
-              city,
-              preferredLanguage: language,
-              barCouncilNo: barNo,
-            }),
-          });
-          setRegOtpStep(true);
-          if (res.devOtp) {
-            setRegDevOtpNotice(`Dev Mode: Verification OTP is ${res.devOtp}`);
-          }
-        } else {
-          setRegOtpLoading(true);
-          const res = await apiFetch<{ token: string; user: UserAccount }>('/api/auth/verify-otp', {
-            method: 'POST',
-            body: JSON.stringify({ email, otpCode: regOtpCode.trim() }),
-          });
-          onAuthSuccess(res.token, res.user);
-        }
-      } else {
-        const res = await apiFetch<{ token: string; user: UserAccount }>('/api/auth/claim-admin', {
-          method: 'POST',
-          body: JSON.stringify({
-            email,
-            name: regName || 'Platform Administrator',
-            password,
-            passcode: adminPasscode,
-          }),
-        });
-        onAuthSuccess(res.token, res.user);
-      }
-    } catch (err) {
-      setAuthErr(err instanceof Error ? err.message : 'Authentication failed.');
-    } finally {
-      setRegOtpLoading(false);
     }
   };
 
@@ -908,23 +829,26 @@ export function SettingsAndAuthView({
         </div>
       </section>
 
-      {/* Account Authentication & Management */}
+      {/* Account Session & Management */}
       <section className="rounded-xl border border-[#E1E7E4] bg-white p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EDF1EF] pb-3">
-          <div>
-            <h3 className="text-base font-semibold text-[#17231F] flex items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#EDF1EF] pb-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
               <UserCheck className="h-4 w-4 text-[#075B43]" />
-              <span>Account Authentication & Management</span>
-            </h3>
+              <h3 className="text-base font-semibold text-[#17231F]">Account &amp; Session</h3>
+              <span className="rounded-full bg-[#EAF5EF] px-2.5 py-0.5 text-xs font-semibold uppercase tracking-wider text-[#075B43] border border-[#BCE0CA]">
+                {user.role}
+              </span>
+            </div>
             <p className="text-xs text-[#68766F]">
-              Register or sign in with your own real private workspace.
+              Signed in as <strong className="text-[#17231F]">{user.name}</strong> ({user.email})
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onLogout}
-              className="rounded-lg border border-[#D4DDD8] px-3 py-1.5 text-xs font-medium text-[#17231F] hover:bg-[#F6F8F7]"
+              className="rounded-lg border border-[#D4DDD8] bg-white px-3.5 py-2 text-xs font-medium text-[#17231F] hover:bg-[#F6F8F7] transition-colors"
             >
               Sign Out
             </button>
@@ -932,22 +856,27 @@ export function SettingsAndAuthView({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
+                  disabled={isDeleting}
                   onClick={async () => {
+                    setIsDeleting(true);
+                    setAuthErr(null);
                     try {
                       await apiFetch('/api/auth/account', { method: 'DELETE' });
                       onLogout();
                     } catch (err) {
                       setAuthErr(err instanceof Error ? err.message : 'Unable to delete account.');
+                      setIsDeleting(false);
                     }
                   }}
-                  className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white"
+                  className="rounded-lg bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
                 >
-                  Confirm Permanent Delete
+                  {isDeleting ? 'Deleting...' : 'Confirm Permanent Delete'}
                 </button>
                 <button
                   type="button"
+                  disabled={isDeleting}
                   onClick={() => setConfirmDeleteAccount(false)}
-                  className="rounded-lg border border-[#D4DDD8] px-2.5 py-1.5 text-xs text-[#68766F]"
+                  className="rounded-lg border border-[#D4DDD8] px-2.5 py-2 text-xs text-[#68766F] hover:bg-[#F6F8F7]"
                 >
                   Cancel
                 </button>
@@ -956,159 +885,17 @@ export function SettingsAndAuthView({
               <button
                 type="button"
                 onClick={() => setConfirmDeleteAccount(true)}
-                className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+                className="rounded-lg border border-red-200 px-3.5 py-2 text-xs font-medium text-red-700 hover:bg-red-50 transition-colors"
               >
                 Delete My Account
               </button>
             )}
           </div>
         </div>
-
-        <div className="inline-flex items-center gap-1 rounded-lg bg-[#F6F8F7] p-1 border border-[#E1E7E4]">
-          {(['register', 'login', 'admin'] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => {
-                setAuthTab(t);
-                setAuthErr(null);
-                setRegOtpStep(false);
-                setRegOtpCode('');
-                setRegDevOtpNotice(null);
-              }}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium ${
-                authTab === t ? 'bg-white text-[#075B43] shadow-sm' : 'text-[#68766F]'
-              }`}
-            >
-              {t === 'register' ? 'Register Account' : t === 'login' ? 'Sign In' : 'Claim Real Admin'}
-            </button>
-          ))}
-        </div>
-
-        {authTab === 'register' && regOtpStep ? (
-          <form onSubmit={handleFunctionalAuth} className="space-y-3 max-w-md">
-            <div className="rounded-lg border border-[#D4DDD8] bg-[#F6F8F7] p-3 text-xs text-[#52645C]">
-              We sent a 6-digit verification code to <strong>{email}</strong>. Enter it below to complete registration.
-            </div>
-            <input
-              type="text"
-              required
-              autoFocus
-              inputMode="numeric"
-              pattern="[0-9]{6}"
-              maxLength={6}
-              value={regOtpCode}
-              onChange={(e) => setRegOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-              placeholder="••••••"
-              className="w-full text-center text-xl tracking-[0.3em] font-mono rounded-lg border border-[#D4DDD8] px-3 py-2 text-sm focus:border-[#075B43] outline-none"
-            />
-            {regDevOtpNotice && (
-              <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
-                {regDevOtpNotice}
-              </div>
-            )}
-            {authErr && <div className="text-xs text-red-700">{authErr}</div>}
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                type="submit"
-                disabled={regOtpLoading || regOtpCode.length < 6}
-                className="rounded-lg bg-[#075B43] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0B7A55] disabled:opacity-50"
-              >
-                {regOtpLoading ? 'Verifying...' : 'Verify & Complete'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setRegOtpStep(false);
-                  setRegOtpCode('');
-                  setAuthErr(null);
-                }}
-                className="text-xs text-[#52645C] hover:underline px-2 py-1"
-              >
-                Edit Details
-              </button>
-            </div>
-          </form>
-        ) : (
-          <form onSubmit={handleFunctionalAuth} className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl">
-          {(authTab === 'register' || authTab === 'admin') && (
-            <input
-              type="text"
-              required
-              value={regName}
-              onChange={(e) => setRegName(e.target.value)}
-              placeholder={authTab === 'admin' ? 'Administrator Name' : 'Full Name'}
-              className="rounded-lg border border-[#D4DDD8] px-3 py-2 text-xs"
-            />
-          )}
-          <input
-            type="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="Email address"
-            className="rounded-lg border border-[#D4DDD8] px-3 py-2 text-xs"
-          />
-          <input
-            type="password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Password (min 6-8 chars)"
-            className="rounded-lg border border-[#D4DDD8] px-3 py-2 text-xs"
-          />
-          {authTab === 'register' && (
-            <>
-              <select
-                value={regRole}
-                onChange={(e) => setRegRole(e.target.value as 'citizen' | 'lawyer')}
-                className="rounded-lg border border-[#D4DDD8] px-3 py-2 text-xs"
-              >
-                <option value="citizen">Citizen Account</option>
-                <option value="lawyer">Lawyer Account (Verification Pending)</option>
-              </select>
-              {regRole === 'lawyer' && (
-                <input
-                  type="text"
-                  value={barNo}
-                  onChange={(e) => setBarNo(e.target.value)}
-                  placeholder="Bar Council License No. (for Admin verification)"
-                  className="sm:col-span-2 rounded-lg border border-[#D4DDD8] px-3 py-2 text-xs"
-                />
-              )}
-            </>
-          )}
-          {authTab === 'admin' && adminStatus?.envPasscodeConfigured && (
-            <input
-              type="password"
-              required
-              value={adminPasscode}
-              onChange={(e) => setAdminPasscode(e.target.value)}
-              placeholder="Server ADMIN_BOOTSTRAP_PASSCODE"
-              className="rounded-lg border border-[#D4DDD8] px-3 py-2 text-xs"
-            />
-          )}
-          {authTab === 'admin' && !adminStatus?.envPasscodeConfigured && !adminStatus?.adminClaimed && (
-            <div className="sm:col-span-2 text-xs text-[#075B43] bg-[#EAF5EF] border border-[#BCE0CA] rounded-lg p-3">
-              No extra secret is set yet — you can claim the first real Administrator account right here (one-time lock), or optionally add <strong>ADMIN_BOOTSTRAP_PASSCODE</strong> in Settings &gt; Secrets.
-            </div>
-          )}
-          {authTab === 'admin' && adminStatus?.adminClaimed && !adminStatus.envPasscodeConfigured && (
-            <div className="sm:col-span-2 text-xs text-amber-700 flex items-center gap-1.5">
-              <AlertTriangle className="h-3.5 w-3.5" />
-              <span>A real Admin account is already claimed. Use Sign In tab or configure ADMIN_BOOTSTRAP_PASSCODE in Settings &gt; Secrets.</span>
-            </div>
-          )}
-          {authErr && <div className="sm:col-span-2 text-xs text-red-700">{authErr}</div>}
-          <div className="sm:col-span-2">
-            <button
-              type="submit"
-              className="rounded-lg bg-[#075B43] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0B7A55]"
-            >
-              {authTab === 'register' ? 'Create Real Account' : authTab === 'login' ? 'Sign In' : 'Claim Administrator'}
-            </button>
+        {authErr && (
+          <div className="rounded-lg bg-red-50 border border-red-200 p-3 text-xs text-red-700">
+            {authErr}
           </div>
-        </form>
         )}
       </section>
     </div>
